@@ -2,30 +2,30 @@
 
 > 桌面子项目唯一看板。由 H00-D 维护；H00-D 只改本文件与 `docs/desktop/ORCHESTRATION.md`，不改根 `WHITEBOARD.md`。
 > 所有桌面实现对话开工前先读本文件、`docs/desktop/ORCHESTRATION.md` 与根 `AGENTS.md`。
-> 最近更新：2026-11-25（W0 派发）
+> 最近更新：2026-11-25（W2 B03 派发）
 
 ## 0. 结论先行
 
 Hive Desktop = Rust 后端（复用现有 `hive-server`/执行内核）+ Tauri 2 + React 19 + TypeScript。不是 Electron，不是浏览器套壳。
 前端定位：Codex 式本地多 Agent 操作台，三模式 Thread（Mission 对话）/ Plan（DAG/Agent）/ Review（diff/worktree/审批）。
-W0 只开两个对话：F00 前端契约 + B01 transcript/模型目录；B02 等 B01 路由改动合并后再开，避免 `lib.rs`/`routes.rs` 写冲突。
+W0（F00 契约 + B01 transcript/模型目录）与 W1 B02 均已合并；W2 现只开 B03 Tauri 后端集成，B05 等 B03 合并后再由 H00 给 prompt。F01/F02 仍 blocked-on-user。
 
 ## 1. 当前基线
 
 - 仓库：`D:\Downloads\24096\Documents\AAA_codex_code\Hive`
-- HEAD：`35d2ade`（本地 main，工作区干净）
-- Rust workspace + HTTP/SSE + 极简 Web 控制台；SQLite schema V6，事件 schema V1，Handoff schema V1。
+- HEAD：`26c9b86`（本地 main，工作区干净）
+- Rust workspace + HTTP/SSE + 极简 Web 控制台；SQLite schema V7（B01 已加 `agent_messages`），事件 schema V1，Handoff schema V1。
 - 远端 `origin=https://github.com/CommitByRyan/Hive.git`；`origin/main=38a7fa5`（0.1.2 已推送）。
-- main 领先 origin 3 个 `docs/desktop/` 编排提交（`5efd2bd`/`3902db2`/`35d2ade`），未 push。
+- main 领先 `origin/main` 16 个提交（W0/W1 实现与 `docs/desktop/` 编排、PROTOCOL 收口），未 push。
 - 本机 Magpie 网关 `http://127.0.0.1:3425/v1`；`auto/*` 组 9 个模型，`workbuddy/*`/`workbuddy-ai/*`/`qoder-cn/*` 为固定路由备选。
 
 ## 2. 后端缺口（桌面必须补齐，不假设已有）
 
-1. 只有 `message.user` 被持久化；`turns.output_preview` 是有界摘要，Agent 完整回答不能按 turn 回放 → V7 `agent_messages` + `GET /api/missions/{id}/transcript`。
-2. 没有 token 级实时流，只有 `node.turn` 等粗粒度事件 → ephemeral `agent.delta` SSE，不写入 `events` 表。
-3. 没有 `GET /api/models`；`ModelCatalog` 在 `hive-llm` 里但未通过 HTTP 暴露。
-4. 没有 cancel/pause/resume/retry、worktree/diff/merge、approval 完整参数与 diff 的 HTTP 接口。
-5. `origin_allowed` 只允许 loopback 的 `http/https`；Tauri WebView 的 `tauri://localhost`/`http://tauri.localhost` 会 403；无本地 token、无 `HIVE_PORT=0` ready 握手、无 sidecar 进程回收。
+1. ~~只有 `message.user` 被持久化~~ → B01 已补 V7 `agent_messages` + transcript（`f42e9b3`）；B05 仍需补生产写入路径。
+2. ~~没有 token 级实时流~~ → B02 已补 ephemeral `agent.delta` SSE（`8bb339f`）；`delta_tx` 生产者待 B05。
+3. ~~没有 `GET /api/models`~~ → B01 已暴露（含 pricing，不含 native_endpoints/modalities）。
+4. ~~没有 cancel/pause/resume/retry、approval 完整参数~~ → B02 已补（`8bb339f`）；worktree/diff/merge 待 B04。
+5. `origin_allowed` 只允许 loopback 的 `http/https`；Tauri WebView 的 `tauri://localhost`/`http://tauri.localhost` 会 403；无本地 token、无 `HIVE_PORT=0` ready 握手、无 sidecar 进程回收 → B03 处理前三项，sidecar 回收属 F01。
 
 ## 3. 工作包总览
 
@@ -77,6 +77,7 @@ B01+B02+B03+B05+B04 ──> A01
 | `crates/hive-store/**` | B01（V7 读模型）；B02 仅条件追加 pause/resume/cancel 事务与审批参数查询（不改 schema/迁移/transcript 读语义） |
 | `crates/hive-server/src/lib.rs`、`routes.rs`、`state.rs`、`sse.rs` | B01 → B02 → B03 → B04 串行 |
 | `crates/hive-server/src/main.rs`（runner 接线）、`state.rs`（delta 生产者） | B05（与 B03/B04 串行） |
+| `crates/hive-config/src/lib.rs` | B03 仅 `HIVE_PORT=0` 语义（H00 条件批准） |
 | `crates/hive-llm/src/**` | B02（增量流） |
 | `crates/hive-runtime/src/**` | B02（控制面） |
 | `crates/hive-types/src/lib.rs` | B02 仅追加 `mission.paused`/`mission.resumed` EventKind（H00 条件批准） |
@@ -92,7 +93,7 @@ B01+B02+B03+B05+B04 ──> A01
 |---|---|---|
 | W0 | F00 + B01 | F00 main 单文件产出；B01 独立 worktree |
 | W1 | B02 + F01 | B02 已合并；F01 blocked-on-user |
-| W2 | B03 → B05 | 串行（共享 `hive-server`）；F02 blocked-on-user |
+| W2 | B03（active）→ B05 | 串行（共享 `hive-server`）；B05 等 B03 合并 + H00 prompt；F02 blocked-on-user |
 | W3 | B04 + F03 | B04 后端；F03 前端（需 F02+B05） |
 | W4 | F04 + F05 | 双前端写者（需 F02+F03） |
 | W5 | F06 + F07 | 双前端写者（F06 需 B04） |
@@ -127,14 +128,17 @@ B01+B02+B03+B05+B04 ──> A01
 | F00 前端契约 | `01a210fe-7f5d-7a93-9a35-687ac9ac584d` | `auto/deepseek-v4-pro` xhigh | 只写 `docs/desktop/FRONTEND_CONTRACT.md`（main 工作区） | `081642d` | done, merged |
 | B01 transcript/模型目录 | `01a210fe-b417-78f3-89c8-3bcdf43e4509` | `auto/deepseek-v4-pro` xhigh | `hive-store` V7 `agent_messages` + transcript 读模型；`hive-server` `GET /api/missions/{id}/transcript` + `GET /api/models`；ADR 0007 | worktree `2cdccc2` → main `f42e9b3` | done, merged |
 | B02 实时流/控制面 | `01a21121-8c26-7991-9e9e-f2248fad439e` | `auto/deepseek-v4-pro` xhigh | `hive-llm`/`hive-agent`/`hive-runtime`/`hive-server`；agent.delta + pause/resume/cancel/retry/abort + approval 完整参数；ADR 0008 | worktree `58ab347` → main `8bb339f` | done, merged |
+| B03 Tauri 后端集成 | `01a211cd-9df8-7dc3-84ff-e482c6651c6a` | `auto/deepseek-v4.1-flash` high | `hive-config`（仅 `HIVE_PORT=0`）、`hive-server`（origin/token/ready/shutdown）、ADR 0009 | worktree `7a68`，基线 `26c9b86` | active，进行中 |
 | B05 Server 执行运行时 | — | `auto/deepseek-v4-pro` xhigh | `hive-server` 驱动 executor/runner、`delta_tx` 生产者；等 H00 给 prompt | — | registered，未创建 |
 | F01 Tauri 壳（W1） | — | `auto/glm-5.3` high | `desktop/` 窗口/IPC 桩/sidecar 骨架 | — | blocked-on-user（npm/MSVC 授权前不创建） |
 
 - B01 worktree：`C:\Users\24096\.codex\worktrees\dbfe\Hive`（detached HEAD，基线 `5efd2bd`）。
 - B02 worktree：`C:\Users\24096\.codex\worktrees\7492\Hive`（detached HEAD，基线 `67cf970`）。
+- B03 worktree：`C:\Users\24096\.codex\worktrees\7a68\Hive`（detached HEAD，基线 `26c9b86`）。
 - W0 派发基线 commit：`5efd2bd`（docs/desktop 白板与编排手册）。
 - W0 合并后 main：`f42e9b3`；`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored（hive-llm Magpie smoke）。
 - B02 合并后 main：`8bb339f`；`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。
+- B02 收口后 main：`26c9b86`；PROTOCOL §3/§10 已补 `mission.paused`/`mission.resumed` 与 dotted `kind` 规则。
 
 ## 10. 阻塞与决策
 
@@ -148,6 +152,7 @@ B01+B02+B03+B05+B04 ──> A01
 | B02 与 B03 都改 `hive-server` 的 `lib.rs`/`state.rs` | 原拆分把 B02/B03 同波并行会写冲突，已改为 B02→B03 串行 | H00-D |
 | B02 条件扩展 `hive-store`/`hive-types` | H00 条件批准：仅追加事务/查询与 EventKind，不改 schema/迁移/transcript 读语义；需 ADR 0008 + 事务测试 | H00 已批，B02 执行 |
 | EventKind JSON `kind` 现状 snake_case（如 `mission_paused`），而 SSE event 行/DB kind 列/前端契约要求 dotted（`mission.paused`） | H00 批准 B02 修：序列化统一 dotted、反序列化兼容旧 snake_case、加回归测试、ADR 0008 记录 | H00 已批，B02 执行 |
+| B03 条件扩展 `hive-config` | H00 条件批准：仅 `HIVE_PORT=0` 语义，不改其他配置契约 | H00 已批，B03 执行 |
 | Tauri Windows 原生构建缺 MSVC（只有 stable-x86_64-pc-windows-gnu，cl.exe/link.exe 未找到） | F01/B03 若触及原生构建，先报阻塞并等授权 | H00/用户授权 |
 | npm install 需先报批 | 前端 F0x 装依赖前先问 | H00/用户授权 |
 | F01 未创建（blocked-on-user） | 等用户对 npm install / MSVC Build Tools 明确授权后再开 | 用户 |

@@ -44,17 +44,17 @@
 
 ### B03 Tauri 后端集成（W2，等 B02 合并）
 
-- 输出：`origin_allowed` 放行 `tauri://localhost`/`http://tauri.localhost`；本地 token；`HIVE_PORT=0` ready 握手；sidecar 进程回收。
-- 范围：`hive-server`（`lib.rs`/`main.rs`/`state.rs`）。
-- 禁止：改 V1–V6 迁移、改事件 schema。
-- 验收：Tauri WebView origin 不再 403；token 校验有效；`HIVE_PORT=0` 返回实际端口；退出回收 sidecar 进程树。
+- 输出：`origin_allowed` 放行 `tauri://localhost`/`http://tauri.localhost`；`HIVE_TOKEN` Bearer 校验（仅 live/ready 豁免，写端点绝不豁免，token 不入响应/日志/config_json）；`HIVE_PORT=0` 绑定临时端口并在 serve 前 stdout 打印单行 `HIVE_READY host=<host> port=<port>`（不含 token）；服务端响应 ctrl-c/关闭信号；`docs/ADR/0009-*.md`。
+- 范围：`hive-config`（仅 `HIVE_PORT=0` 语义，H00 条件批准）、`hive-server`（`lib.rs`/`main.rs`/`state.rs`/`error.rs`/`routes.rs` 中与 origin/token/ready/shutdown 相关部分）。
+- 禁止：改 V1–V7 schema/迁移、`docs/PROTOCOL.md`、F00 契约、`desktop/`、B04/B05 范围；不实现 Windows Job Object/sidecar 进程树回收（属 F01，B03 不得声称已验证）。
+- 验收：Tauri WebView origin 放行且其余 origin 仍 403；Bearer 校验与无 token 兼容；`HIVE_PORT=0` 返回实际端口且 ready 行格式正确、日志不混入 stdout；ctrl-c 可优雅退出；真实 fmt/clippy/test/verify 通过。
 - 模型：`auto/deepseek-v4.1-flash` high。
 
-### B04 Review 后端（W3，等 B03 合并）
+### B04 Review 后端（W3，等 B03+B05 合并）
 
 - 输出：worktree 列表/状态、diff、merge preview/apply、approval diff 上下文。
 - 范围：`hive-workspace` 读侧 + `hive-server` 路由（`/api/worktrees`、`/api/diff`、`/api/merge` 等）。
-- 禁止：写前端；与 B02/B03 抢 `lib.rs`/`routes.rs`/`state.rs`。
+- 禁止：写前端；与 B02/B03/B05 抢 `lib.rs`/`routes.rs`/`state.rs`。
 - 验收：worktree 列表/状态可查；diff 可出；merge preview/apply 与 `hive-workspace` 语义一致；approval 带 diff 上下文。
 - 模型：`auto/deepseek-v4-pro` xhigh。
 
@@ -65,50 +65,50 @@
 - 验收：`desktop/` 能拉起窗口、IPC 桩可调用、sidecar 骨架存在；不写“IPC 能读 health/state”；Tauri→Hive 真正联调归 F03（B03 合并后验证）。
 - 模型：`auto/glm-5.3` high。
 
-### F02 设计系统（W2）
+### F02 设计系统（blocked-on-user）
 
 - 输出：`desktop/src/design/` 的 token、基础组件、布局。
 - 验收：三模式可复用同一套组件；无样式漂移。
 - 模型：`auto/glm-5.3` high。
 
-### F03 数据层（W2）
+### F03 数据层（W3，需 B05）
 
 - 输出：`desktop/src/data/` 的 API client、SSE 重连、内存状态。
-- 验收：断线重连用 `seq` 补齐、状态一致。
+- 验收：transcript 重拉 + SSE 断线重连、状态一致；Tauri→Hive 真实联调在此验证。
 - 模型：`auto/deepseek-v4.1-flash` high。
 
-### F04 Mission 时间线 / Thread（W3）
+### F04 Mission 时间线 / Thread（W4）
 
 - 输出：`desktop/src/views/thread/`。
 - 验收：按 transcript 回放完整对话 + 实时 delta。
 - 模型：`auto/glm-5.3` high。
 
-### F05 DAG/Agent / Plan（W3）
+### F05 DAG/Agent / Plan（W4）
 
 - 输出：`desktop/src/views/plan/`。
 - 验收：DAG 视图反映 node 状态；可暂停/取消/审批。
 - 模型：`auto/glm-5.3` high。
 
-### F06 Review / diff / worktree（W4）
+### F06 Review / diff / worktree（W5）
 
 - 输入：F02、F03、B04。
 - 输出：`desktop/src/views/review/`。
 - 验收：diff 展示、worktree 状态、审批决定闭环。
 - 模型：`auto/glm-5.3` high。
 
-### F07 模型/设置（W4）
+### F07 模型/设置（W5）
 
 - 输出：`desktop/src/views/settings/`。
 - 验收：模型目录展示 + 路由/强度选择落库。
 - 模型：`auto/glm-5.3` max。
 
-### F08 打包/QA（W5）
+### F08 打包/QA（W6）
 
 - 输出：`desktop/` 构建、签名占位、安装演练。
 - 验收：桌面包可安装启动；后端 sidecar 随桌面包分发。
 - 模型：`auto/deepseek-v4.1-flash` high。
 
-### A01 独立审计（W6）
+### A01 独立审计（W7）
 
 - 输出：`docs/desktop/audits/A01-*.md`（只读）。
 - 验收：P0/P1 分级、结论可合并/需修复。
@@ -151,7 +151,7 @@
 
 - 并行前提：稳定基线 commit + 独立 worktree。
 - 每轮最多 3 个写对话，且 crate 不重叠、迁移目录不重叠、协议文件不重叠。
-- `hive-server` 后端路由类工作默认串行（B01→B02→B03）。
+- `hive-server` 后端路由类工作默认串行（B01→B02→B03→B05→B04）。
 - 集成由 H00-D 做：按依赖顺序合并，合并后重跑 `scripts/verify.ps1`。
 
 ## 7. 失败模式与处置
