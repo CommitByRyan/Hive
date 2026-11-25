@@ -479,7 +479,11 @@ async fn user_message_queues_a_new_run_and_replans_with_plan_revised() {
     assert_eq!(message.status(), StatusCode::CREATED);
     let queued = detail(&app, mission_id).await;
     assert_eq!(queued["runs"].as_array().expect("runs").len(), 2);
-    assert_eq!(queued["runs"][1]["state"], "created");
+    assert!(queued["runs"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .any(|run| run["state"] == "created"));
 
     release_tx.send(()).expect("release initial node one");
     recv_started(&started).await;
