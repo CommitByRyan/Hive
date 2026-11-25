@@ -1,0 +1,124 @@
+# Hive Desktop 子项目共享白板
+
+> 桌面子项目唯一看板。由 H00-D 维护；H00-D 只改本文件与 `docs/desktop/ORCHESTRATION.md`，不改根 `WHITEBOARD.md`。
+> 所有桌面实现对话开工前先读本文件、`docs/desktop/ORCHESTRATION.md` 与根 `AGENTS.md`。
+> 最近更新：2026-11-25（W0 派发）
+
+## 0. 结论先行
+
+Hive Desktop = Rust 后端（复用现有 `hive-server`/执行内核）+ Tauri 2 + React 19 + TypeScript。不是 Electron，不是浏览器套壳。
+前端定位：Codex 式本地多 Agent 操作台，三模式 Thread（Mission 对话）/ Plan（DAG/Agent）/ Review（diff/worktree/审批）。
+W0 只开两个对话：F00 前端契约 + B01 transcript/模型目录；B02 等 B01 路由改动合并后再开，避免 `lib.rs`/`routes.rs` 写冲突。
+
+## 1. 当前基线
+
+- 仓库：`D:\Downloads\24096\Documents\AAA_codex_code\Hive`
+- HEAD：`38a7fa5`（0.1.2 已发布并推送；本地工作区干净）
+- Rust workspace + HTTP/SSE + 极简 Web 控制台；SQLite schema V6，事件 schema V1，Handoff schema V1。
+- 远端 `origin=https://github.com/CommitByRyan/Hive.git`；`origin/main=05182db`（0.1.1），`38a7fa5` 已在本地 main 但尚未 push。
+- 本机 Magpie 网关 `http://127.0.0.1:3425/v1`；`auto/*` 组 9 个模型，`workbuddy/*`/`workbuddy-ai/*`/`qoder-cn/*` 为固定路由备选。
+
+## 2. 后端缺口（桌面必须补齐，不假设已有）
+
+1. 只有 `message.user` 被持久化；`turns.output_preview` 是有界摘要，Agent 完整回答不能按 turn 回放 → V7 `agent_messages` + `GET /api/missions/{id}/transcript`。
+2. 没有 token 级实时流，只有 `node.turn` 等粗粒度事件 → ephemeral `agent.delta` SSE，不写入 `events` 表。
+3. 没有 `GET /api/models`；`ModelCatalog` 在 `hive-llm` 里但未通过 HTTP 暴露。
+4. 没有 cancel/pause/resume/retry、worktree/diff/merge、approval 完整参数与 diff 的 HTTP 接口。
+5. `origin_allowed` 只允许 loopback 的 `http/https`；Tauri WebView 的 `tauri://localhost`/`http://tauri.localhost` 会 403；无本地 token、无 `HIVE_PORT=0` ready 握手、无 sidecar 进程回收。
+
+## 3. 工作包总览
+
+| 包 | 职责 | 主要文件 | 模型/强度 | 依赖 | 波次 |
+|---|---|---|---|---|---|
+| F00 | 前端契约（只写文档） | `docs/desktop/FRONTEND_CONTRACT.md` | `auto/deepseek-v4-pro` xhigh | 读 PROTOCOL/ARCHITECTURE/state | W0 |
+| B01 | transcript + 模型目录 | `crates/hive-store`、`crates/hive-server`、ADR 0007 | `auto/deepseek-v4-pro` xhigh | 无（独立 worktree） | W0 |
+| B02 | 实时流/控制面 | `hive-llm` 增量、`hive-server` 路由/SSE/state、`hive-runtime` 控制 | `auto/deepseek-v4-pro` high | B01 合并后 | W1 |
+| B03 | Tauri 后端集成 | `hive-server`（origin/port/token/sidecar）、`main.rs` | `auto/deepseek-v4.1-flash` high | F00 契约冻结 | W1 |
+| F01 | Tauri 壳 | 新建 `desktop/`（Tauri 2 + React 19 + TS + IPC） | `auto/glm-5.3` high | F00、B03 | W1 |
+| F02 | 设计系统 | `desktop/src/design/`（token、组件、布局） | `auto/glm-5.3` high | F00 | W2 |
+| F03 | 数据层 | `desktop/src/data/`（API client、SSE 重连、状态） | `auto/deepseek-v4.1-flash` high | F00、B02 | W2 |
+| F04 | Mission 时间线（Thread） | `desktop/src/views/thread/` | `auto/glm-5.3` high | F02、F03 | W3 |
+| F05 | DAG/Agent（Plan） | `desktop/src/views/plan/` | `auto/glm-5.3` high | F02、F03 | W3 |
+| F06 | Review（diff/worktree/审批） | `desktop/src/views/review/` | `auto/glm-5.3` high | F02、F03、B02 | W4 |
+| F07 | 模型/设置 | `desktop/src/views/settings/` | `auto/glm-5.3` max | F02、B01 | W4 |
+| F08 | 打包/QA | `desktop/` 构建、签名占位、安装演练 | `auto/deepseek-v4.1-flash` high | F01–F07 | W5 |
+| A01 | 独立审计 | 只读，`docs/desktop/audits/A01-*.md` | `auto/kimi-k3.1-pro` high | F08、B01–B03 | W6 |
+
+## 4. 依赖图
+
+```text
+F00 ─┬─> B02 ──> F03 ─┬─> F04
+     │                ├─> F05
+     │                └─> F06
+     ├─> B03 ──> F01 ─┘
+     ├─> F02 ──> F04/F05/F06/F07
+     └─> F07
+B01 ──> B02（路由合并后再开）
+B01 ──> F07（模型目录）
+B01+B02+B03 ──> A01
+```
+
+- `hive-server` 的 `lib.rs`/`routes.rs`/`state.rs` 是共享文件，B01→B02→B03 默认串行。
+- F00 与 B01 并行：F00 只写文档，B01 只改 `hive-store`/`hive-server` + ADR，无文件重叠。
+- F02/F03 可并行；F04/F05 依赖 F02+F03；F06/F07 在 F02/F03 之后。
+
+## 5. 文件所有权（同一时间一个写者）
+
+| 文件/目录 | 唯一写者 |
+|---|---|
+| `crates/hive-store/**` | B01（V7 后冻结，后续由 H00 集成） |
+| `crates/hive-server/src/lib.rs`、`routes.rs`、`state.rs`、`sse.rs` | B01 → B02 → B03 串行 |
+| `crates/hive-llm/src/**` | B02（增量流） |
+| `crates/hive-runtime/src/**` | B02（控制面） |
+| `docs/ADR/0007-*.md` | B01 |
+| `docs/desktop/FRONTEND_CONTRACT.md` | F00 |
+| `docs/desktop/WHITEBOARD.md`、`ORCHESTRATION.md` | H00-D |
+| `desktop/**` | F01 → F02/F03 → F04/F05/F06/F07 → F08（按目录细分） |
+
+## 6. 执行波次
+
+| 波次 | 对话 | 并行方式 |
+|---|---|---|
+| W0 | F00 + B01 | F00 main 单文件产出；B01 独立 worktree |
+| W1 | B02 + B03 + F01 | B02 单写者（后端）；B03/F01 与 B02 无文件重叠可并行 |
+| W2 | F02 + F03 | 双前端写者，目录不重叠 |
+| W3 | F04 + F05 | 双前端写者 |
+| W4 | F06 + F07 | 双前端写者 |
+| W5 | F08 | 单写者（打包整合） |
+| W6 | A01 | 只读审计 |
+
+每轮最多 3 个写对话；W1 起按依赖合并结果逐个放行。
+
+## 7. 模型路由
+
+- 契约/深水区：`auto/deepseek-v4-pro`（xhigh/high）
+- 工具型实现/壳/打包：`auto/deepseek-v4.1-flash` high
+- 长 UI/设计系统：`auto/glm-5.3` high；复杂策略用 max
+- 独立审计：`auto/kimi-k3.1-pro` high；可选 `workbuddy-ai/gpt-6.2-sol` ultra 只做一次深审
+- 视觉/截图评审：`auto/gemini-3.8-flash` high
+- 低风险脚手架/文档：`auto/glm-5.3-flash` high；`auto/hy4flash-free` high 仅限非关键内容
+- 不要在一轮实现中途换模型；429 时按 `auto/*` 路由或 fallback 链切换，并在 handoff 记录。
+
+## 8. 冻结契约与治理
+
+- 根 `WHITEBOARD.md` 只有 H00 能改；H00-D 维护 `docs/desktop/WHITEBOARD.md`。
+- `docs/PROTOCOL.md`、`docs/ARCHITECTURE.md`、`docs/ROADMAP.md`、根 `AGENTS.md` 是冻结契约；变更必须先 ADR，由 H00 收口。
+- B01 只追加 V7 迁移，不改 V1–V6；写 ADR 0007，不直接改 `docs/PROTOCOL.md`（§10 的 V7 行由 H00 裁决后落笔）。
+- 每个实现对话独立 Git worktree；`HIVE_TOOLCHAIN_ROOT=<主仓绝对路径>` + `scripts/cargo.ps1`/`scripts/verify.ps1`（Rust），npm 安装依赖前先问。
+- 不 push、不归档、不建 tag/Release、不碰 `D:\Hive` 用户数据、不装新依赖/工具链（除非 H00 或用户明确同意）。
+
+## 9. 活跃工作（W0）
+
+| 对话 | 模型 | 范围 | 状态 |
+|---|---|---|---|
+| F00 前端契约 | `auto/deepseek-v4-pro` xhigh | 只写 `docs/desktop/FRONTEND_CONTRACT.md` | 待创建 |
+| B01 transcript/模型目录 | `auto/deepseek-v4-pro` xhigh | `hive-store` V7 `agent_messages` + transcript 读模型；`hive-server` `GET /api/missions/{id}/transcript` + `GET /api/models`；ADR 0007 | 待创建 |
+
+## 10. 阻塞与决策
+
+| 项 | 影响 | 需谁处理 |
+|---|---|---|
+| `docs/PROTOCOL.md` §10 需补 V7 `agent_messages` 行 | 契约冻结文件，B01 不写 | H00 在 B01 ADR 后收口 |
+| F00 与 B01 并行时的接口形状 | B01 按本白板 §2 已指定的最小端点实现；F00 补全契约；偏差由 H00-D 收敛 | H00-D |
+| `GET /api/models` 是否暴露 pricing/native_endpoints | 本地控制台元数据；是否脱敏由 F00 契约定 | F00/H00-D |
+| B02 控制面含 worktree/diff/merge，可能过宽 | 若 B02 过重，拆出 `B02b worktree/diff/merge HTTP` 串行 | H00-D |

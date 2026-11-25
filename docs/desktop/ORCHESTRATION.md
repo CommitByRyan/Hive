@@ -1,0 +1,156 @@
+# Hive Desktop — 对话编排手册
+
+> 回答三个问题：拆成几个包、分几个对话、每个对话用什么模型。
+> 本文件由 H00-D 维护；所有桌面实现对话开工前先读 `docs/desktop/WHITEBOARD.md` 与本文件。
+
+## 1. 为什么拆对话
+
+| 原因 | 后果 |
+|---|---|
+| 上下文稀缺 | 一个对话同时装后端契约、Tauri 壳、React 状态层、三视图 UI 会前后矛盾 |
+| 写冲突 | `hive-server` 的 `lib.rs`/`routes.rs`/`state.rs` 与迁移目录只能单写者 |
+| 可审计 | 实现者不能同时当验收者 |
+| 模型差异 | 契约推理、工具密集实现、长 UI、打包对模型要求不同 |
+
+结论：按可独立验收的垂直切片拆包，不按文件拆，也不按“前端/后端”一分为二。
+
+## 2. 包卡（工作包）
+
+### F00 前端契约（W0）
+
+- 输入：`docs/PROTOCOL.md`、`docs/ARCHITECTURE.md`、`crates/hive-server/src/routes.rs`、`state.rs`、`lib.rs`、`crates/hive-store/src/schema.rs`。
+- 输出：`docs/desktop/FRONTEND_CONTRACT.md`（唯一新增文件）。
+- 内容：页面/路由/状态契约、API 契约（含 transcript、models、delta SSE、control、worktree/diff、approval）、Tauri 边界（origin/port/token/sidecar 生命周期）、模型路由 UI、验收标准。
+- 禁止：写业务代码、改 schema/迁移/协议、跑 cargo。
+- 验收：单文件、页面/状态/API 三张契约表完整、Tauri 边界明确、验收标准可检查。
+- 模型：`auto/deepseek-v4-pro` xhigh；在 main 工作区单文件产出。
+
+### B01 transcript + 模型目录（W0）
+
+- 输入：`docs/PROTOCOL.md` §9/§10、`crates/hive-store/src/schema.rs`/`migration.rs`/`records.rs`/`store.rs`、`crates/hive-server/src/routes.rs`/`lib.rs`。
+- 输出：V7 迁移 `agent_messages` 表 + transcript 读模型；`GET /api/missions/{id}/transcript`；`GET /api/models`；`docs/ADR/0007-*.md`。
+- 范围：只改 `crates/hive-store`、`crates/hive-server`，新增 ADR 0007。不改 V1–V6 迁移。
+- 禁止：改 `docs/PROTOCOL.md`（§10 的 V7 行留 H00）、改 V1–V6、push、归档。
+- 验收：`pwsh -File scripts/cargo.ps1 test --workspace` 通过；fresh→V7 与 V6→V7 迁移双绿；transcript 能按 turn 回放完整 Agent 回答；`/api/models` 返回目录。
+- 模型：`auto/deepseek-v4-pro` xhigh；独立 worktree；`HIVE_TOOLCHAIN_ROOT=<主仓绝对路径>`。
+
+### B02 实时流/控制面（W1，等 B01 合并）
+
+- 输出：ephemeral `agent.delta` SSE（不写 `events` 表）；cancel/pause/resume/retry 控制端点；approval 完整参数与 diff。
+- 范围：`hive-llm` 增量发射、`hive-server` 路由/SSE/state、必要时 `hive-runtime` 控制。
+- 禁止：与 B01/B03 抢 `lib.rs`/`routes.rs`/`state.rs`；写前端。
+- 验收：delta 流 token 级实时、断线用 seq 补齐、cancel/pause/resume/retry 语义符合 PROTOCOL、审批参数完整。
+- 模型：`auto/deepseek-v4-pro` high。
+
+### B03 Tauri 后端集成（W1）
+
+- 输出：`origin_allowed` 放行 `tauri://localhost`/`http://tauri.localhost`；本地 token；`HIVE_PORT=0` ready 握手；sidecar 进程回收。
+- 范围：`hive-server`（`lib.rs`/`main.rs`/`state.rs`）。
+- 禁止：改 V1–V6 迁移、改事件 schema。
+- 验收：Tauri WebView origin 不再 403；token 校验有效；`HIVE_PORT=0` 返回实际端口；退出回收 sidecar 进程树。
+- 模型：`auto/deepseek-v4.1-flash` high。
+
+### F01 Tauri 壳（W1）
+
+- 输出：新建 `desktop/`：Tauri 2 + React 19 + TypeScript + IPC 桥 + sidecar 启动。
+- 禁止：写业务视图；引入未确认依赖（npm 安装前先问）。
+- 验收：`desktop/` 能 `npm run tauri dev` 拉起窗口并连上后端；IPC 可读 health/state。
+- 模型：`auto/glm-5.3` high。
+
+### F02 设计系统（W2）
+
+- 输出：`desktop/src/design/` 的 token、基础组件、布局。
+- 验收：三模式可复用同一套组件；无样式漂移。
+- 模型：`auto/glm-5.3` high。
+
+### F03 数据层（W2）
+
+- 输出：`desktop/src/data/` 的 API client、SSE 重连、内存状态。
+- 验收：断线重连用 `seq` 补齐、状态一致。
+- 模型：`auto/deepseek-v4.1-flash` high。
+
+### F04 Mission 时间线 / Thread（W3）
+
+- 输出：`desktop/src/views/thread/`。
+- 验收：按 transcript 回放完整对话 + 实时 delta。
+- 模型：`auto/glm-5.3` high。
+
+### F05 DAG/Agent / Plan（W3）
+
+- 输出：`desktop/src/views/plan/`。
+- 验收：DAG 视图反映 node 状态；可暂停/取消/审批。
+- 模型：`auto/glm-5.3` high。
+
+### F06 Review / diff / worktree（W4）
+
+- 输出：`desktop/src/views/review/`。
+- 验收：diff 展示、worktree 状态、审批决定闭环。
+- 模型：`auto/glm-5.3` high。
+
+### F07 模型/设置（W4）
+
+- 输出：`desktop/src/views/settings/`。
+- 验收：模型目录展示 + 路由/强度选择落库。
+- 模型：`auto/glm-5.3` max。
+
+### F08 打包/QA（W5）
+
+- 输出：`desktop/` 构建、签名占位、安装演练。
+- 验收：桌面包可安装启动；后端 sidecar 随桌面包分发。
+- 模型：`auto/deepseek-v4.1-flash` high。
+
+### A01 独立审计（W6）
+
+- 输出：`docs/desktop/audits/A01-*.md`（只读）。
+- 验收：P0/P1 分级、结论可合并/需修复。
+- 模型：`auto/kimi-k3.1-pro` high；可选 `workbuddy-ai/gpt-6.2-sol` ultra 只做一次深审。
+
+## 3. 模型矩阵
+
+| 模型 | 强项 | 适合 | 不适合 |
+|---|---|---|---|
+| `auto/deepseek-v4-pro` | 长链推理、状态机、并发 | 契约、schema、SSE、控制面 | 大量机械样板 |
+| `auto/deepseek-v4.1-flash` | 工具调用稳、改动快 | 数据层、打包、脚手架 | 深水区并发 |
+| `auto/glm-5.3` | 长文组织、UI | 视图、设计系统 | 并发证明 |
+| `auto/kimi-k3.1-pro` | 长上下文、独立判断 | 只读审计 | 长跑实现 |
+| `auto/gemini-3.8-flash` | 视觉 | 截图评审 | 关键路径 |
+
+切换规则：
+
+1. 只在阶段边界换模型，不在同一轮实现中途换。
+2. 工具调用连续失败两次 → 换模型重试一次；仍失败 → H00-D 接管拆小。
+3. 审计对话与被审对话不能是同一模型实例。
+
+## 4. 创建对话的 prompt 模板
+
+每个实现对话的 prompt 必须包含：
+
+1. 先读 `docs/desktop/WHITEBOARD.md`、`docs/desktop/ORCHESTRATION.md`、根 `AGENTS.md`，再读指定源码。
+2. 只改允许范围（明确列出文件），其余不动。
+3. Rust 用 `$env:HIVE_TOOLCHAIN_ROOT='D:\Downloads\24096\Documents\AAA_codex_code\Hive'; pwsh -File scripts/cargo.ps1 <args>` / `scripts/verify.ps1`；前端 npm 安装依赖前先问。
+4. 测试证据真实、写 handoff。
+5. 不 push、不归档、不覆盖用户数据、不装新依赖（除非 H00/用户同意）。
+
+## 5. 白板与文件所有权协议
+
+- 唯一白板：`docs/desktop/WHITEBOARD.md`，只有 H00-D 写；实现对话通过 handoff 汇报。
+- 每个对话开工第一件事：读白板 → 读 ORCHESTRATION.md → 读根 AGENTS.md，然后先给 3–5 步计划再动手。
+- handoff 固定五段：状态 / 改动文件 / 验证证据 / 遗留风险 / 建议下一步。
+- 文件所有权见白板 §5；`hive-server` 的 `lib.rs`/`routes.rs`/`state.rs` 同一时间只允许一个写者。
+
+## 6. 并行与冲突
+
+- 并行前提：稳定基线 commit + 独立 worktree。
+- 每轮最多 3 个写对话，且 crate 不重叠、迁移目录不重叠、协议文件不重叠。
+- `hive-server` 后端路由类工作默认串行（B01→B02→B03）。
+- 集成由 H00-D 做：按依赖顺序合并，合并后重跑 `scripts/verify.ps1`。
+
+## 7. 失败模式与处置
+
+| 失败模式 | 信号 | 处置 |
+|---|---|---|
+| 上下文漂移 | 违背冻结契约 | 停，回读白板/PROTOCOL，必要时重开 |
+| 工具调用格式错误 | 连续两次解析失败 | 换模型；仍失败拆小 |
+| 越界改动 | diff 出现范围外文件 | 回滚该对话产物，重派 |
+| 只写不验 | 声称完成无命令输出 | 退回补验证 |
+| 并行写冲突 | 同一文件两边改 | 停止并行，改单写者 |
