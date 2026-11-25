@@ -98,7 +98,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | W0 | F00 + B01 | F00 main 单文件产出；B01 独立 worktree |
 | W1 | B02 + F01 | B02 已合并；F01 blocked-on-user |
 | W2 | B03 done → B05D done → B06 done → B05 done | B03/B05D/B06/B05 均已合并；F02 blocked-on-user |
-| W3 | B04 + F03 | B04 后端；F03 前端（需 F02+B05） |
+| W3 | B04 active + F03 | B04 后端进行中；F03 前端（需 F02+B05） |
 | W4 | F04 + F05 | 双前端写者（需 F02+F03） |
 | W5 | F06 + F07 | 双前端写者（F06 需 B04） |
 | W6 | F08 | 单写者（打包整合） |
@@ -137,6 +137,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | B05D Server 运行时设计 | `01a211e1-0d30-7f71-ba2e-3d525c1b2ae0` | `auto/deepseek-v4-pro` xhigh（生成）；H00 收口用 HungerG max | 只写 `docs/design/B05-server-runtime.md`；不写代码、不跑 cargo | worktree `a25d` `f6b9f1a` → main `3527692`；H00 `09800eb`；ADR 0010 | done, design accepted |
 | B06 模型策略与真实目录 | `01a21292-01dc-7a10-9460-545f221ad338` | `qoder-cn/hmodel` max | `ModelCatalog` 真实加载、`ChatRequest/AgentSpec/NodeSpec` effort、执行前 fail-closed 校验；不改 schema | worktree `310aeea` → main `c156b32` | done, merged, verified 408/1 |
 | B05 Server 执行运行时 | `01a212ba-6539-7ec2-89b8-fb6d1f1e9f3b` | 首发 `qoder-cn/hmodel` max；后续 `auto/deepseek-v4-pro` xhigh | `hive-server` 驱动 executor/runner、planner、`delta_tx` 生产者；必须走 `AppState::model_gateway` | `.codex/worktrees/b05a/Hive`，`40acc8d..c40fe5e` | done, merged `6b3e28c..1fe4995`, verified 433/1; audit pass P0/P1=0 |
+| B04 Review 后端 | `01a21358-91c1-73e3-bfd3-6ad8218ad7a2` | `auto/deepseek-v4-pro` xhigh | worktree/status/diff/merge preview→approval/approval diff；`hive-workspace` 读侧 + `hive-server` 路由；不改 schema | `C:\Users\24096\.codex\worktrees\b04a\Hive`，基线 `427013f` | active |
 | F01 Tauri 壳（W1） | — | `auto/glm-5.3` high | `desktop/` 窗口/IPC 桩/sidecar 骨架 | — | blocked-on-user（npm/MSVC 授权前不创建） |
 
 - B01 worktree：`C:\Users\24096\.codex\worktrees\dbfe\Hive`（detached HEAD，基线 `5efd2bd`）。
@@ -145,6 +146,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 - B05D worktree：`C:\Users\24096\.codex\worktrees\a25d\Hive`（detached HEAD，基线 `9df0944`；只写设计文档）。
 - B06 worktree：`C:\Users\24096\.codex\worktrees\37c6\Hive`（detached HEAD `310aeea`，基线 `83a0068`，已交付）。
 - B05 worktree：`C:\Users\24096\.codex\worktrees\b05a\Hive`（分支 `codex/b05-server-runtime`，基线 `40acc8d`，HEAD `c40fe5e`，已合并）。
+- B04 worktree：`C:\Users\24096\.codex\worktrees\b04a\Hive`（分支 `codex/b04-review-backend`，基线 `427013f`，进行中）。
 - W0 派发基线 commit：`5efd2bd`（docs/desktop 白板与编排手册）。
 - W0 合并后 main：`f42e9b3`；`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored（hive-llm Magpie smoke）。
 - B02 合并后 main：`8bb339f`；`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。
