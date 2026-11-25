@@ -130,13 +130,14 @@ B01+B02+B03+B05+B04 ──> A01
 | B01 transcript/模型目录 | `01a210fe-b417-78f3-89c8-3bcdf43e4509` | `auto/deepseek-v4-pro` xhigh | `hive-store` V7 `agent_messages` + transcript 读模型；`hive-server` `GET /api/missions/{id}/transcript` + `GET /api/models`；ADR 0007 | worktree `2cdccc2` → main `f42e9b3` | done, merged |
 | B02 实时流/控制面 | `01a21121-8c26-7991-9e9e-f2248fad439e` | `auto/deepseek-v4-pro` xhigh | `hive-llm`/`hive-agent`/`hive-runtime`/`hive-server`；agent.delta + pause/resume/cancel/retry/abort + approval 完整参数；ADR 0008 | worktree `58ab347` → main `8bb339f` | done, merged |
 | B03 Tauri 后端集成 | `01a211cd-9df8-7dc3-84ff-e482c6651c6a` | `auto/deepseek-v4.1-flash` high | `hive-config`（仅 `HIVE_PORT=0`）、`hive-server`（origin/CORS/token/ready/shutdown）、ADR 0009 | worktree `91bf16e`+`5ed7dfe` → main `21f3679`/`378dce8` | done, merged |
-| B05D Server 运行时设计 | 待创建 | `auto/deepseek-v4-pro` xhigh | 只写 `docs/design/B05-server-runtime.md`；不写代码、不跑 cargo | 独立 worktree，基线 `378dce8` | active，设计进行中 |
+| B05D Server 运行时设计 | `01a211e1-0d30-7f71-ba2e-3d525c1b2ae0` | `auto/deepseek-v4-pro` xhigh | 只写 `docs/design/B05-server-runtime.md`；不写代码、不跑 cargo | worktree `a25d`，基线 `9df0944`（代码 `378dce8`） | active，设计进行中 |
 | B05 Server 执行运行时 | — | `auto/deepseek-v4-pro` xhigh | `hive-server` 驱动 executor/runner、`delta_tx` 生产者；等 H00 审完 B05D 设计并给 prompt | — | registered，未创建 |
 | F01 Tauri 壳（W1） | — | `auto/glm-5.3` high | `desktop/` 窗口/IPC 桩/sidecar 骨架 | — | blocked-on-user（npm/MSVC 授权前不创建） |
 
 - B01 worktree：`C:\Users\24096\.codex\worktrees\dbfe\Hive`（detached HEAD，基线 `5efd2bd`）。
 - B02 worktree：`C:\Users\24096\.codex\worktrees\7492\Hive`（detached HEAD，基线 `67cf970`）。
 - B03 worktree：`C:\Users\24096\.codex\worktrees\7a68\Hive`（detached HEAD，基线 `26c9b86`，已交付）。
+- B05D worktree：`C:\Users\24096\.codex\worktrees\a25d\Hive`（detached HEAD，基线 `9df0944`；只写设计文档）。
 - W0 派发基线 commit：`5efd2bd`（docs/desktop 白板与编排手册）。
 - W0 合并后 main：`f42e9b3`；`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored（hive-llm Magpie smoke）。
 - B02 合并后 main：`8bb339f`；`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。
