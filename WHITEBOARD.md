@@ -3,7 +3,7 @@
 > 唯一操作看板。所有对话先读本文件及自己的 runbook。
 > 只有 H00 总控可以修改本文件；其他阶段通过 handoff 汇报，不直接改白板。
 > 约定：完成的对话**不归档**，保留在侧栏供回看；归档记录当前为空。
-> 最近更新：2026-11-25
+> 最近更新：2026-11-25（B06 已合并，B05 进入实现）
 
 ## 当前门
 
@@ -23,9 +23,9 @@ W0 已完成并合并：F00 前端契约（提交 `081642d`，384 行）+ B01 tr
 
 W1 已完成并合并：B02 实时流/控制面（worktree `58ab347` → main `8bb339f`）。`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。已落地真实 runner 写 `agent_messages`、控制面 pause/resume/cancel/retry/abort、approval 详情、ephemeral delta 端点、EventKind JSON dotted 统一与旧 snake_case 兼容。H00 已把 V7 与 dotted `kind` 写入 `docs/PROTOCOL.md`。
 
-下一步 W2：B03 已合并；B05D 设计已由 H00 收口（ADR 0010）；先做 B06 模型策略与真实目录（`qoder-cn/hmodel` max），再做 B05 Server 执行运行时（`qoder-cn/hmodel` max）。B06 修 `ModelCatalog::new()` 空目录与 `reasoning_effort` 未贯通；B05 补 planner、executor 驱动与 `delta_tx` 生产者。B06/B05 共享 `hive-server`，必须串行；B05 未合并前 F03/F04 不能只靠端点联调。F01/F02 仍 blocked-on-user：本机只有 GNU Rust 工具链，`cl.exe/link.exe` 缺失；npm 依赖安装与 MSVC Build Tools 都需用户/H00 明确授权。
+下一步 W2：B03、B05D、B06 已完成并合并。B06 以 worktree `310aeea` 交付，main 合入 `e09071a` + `7752126` + `ec5bca4` + `c156b32`，主仓 `scripts/verify.ps1` → 408 passed / 1 ignored；独立审计 P0/P1/P2 清零。B06 已把真实 Magpie 目录、`reasoning_effort` 贯通和默认 fail-closed 目录校验接入执行前路径。下一步 B05 Server 执行运行时（`qoder-cn/hmodel` max）补 planner、executor 驱动与 `delta_tx` 生产者。B05 必须继续使用 `AppState::model_gateway`，不得绕过目录校验；B05 未合并前 F03/F04 不能只靠端点联调。F01/F02 仍 blocked-on-user：本机只有 GNU Rust 工具链，`cl.exe/link.exe` 缺失；npm 依赖安装与 MSVC Build Tools 都需用户/H00 明确授权。
 
-对话（不归档）：F00 `01a210fe-7f5d-7a93-9a35-687ac9ac584d`；B01 `01a210fe-b417-78f3-89c8-3bcdf43e4509`；B02 `01a21121-8c26-7991-9e9e-f2248fad439e`；B03 `01a211cd-9df8-7dc3-84ff-e482c6651c6a`；B05D `01a211e1-0d30-7f71-ba2e-3d525c1b2ae0`；总编排副对话 `01a210fa-769d-7e70-b233-01f7a7e21336`。
+对话（不归档）：F00 `01a210fe-7f5d-7a93-9a35-687ac9ac584d`；B01 `01a210fe-b417-78f3-89c8-3bcdf43e4509`；B02 `01a21121-8c26-7991-9e9e-f2248fad439e`；B03 `01a211cd-9df8-7dc3-84ff-e482c6651c6a`；B05D `01a211e1-0d30-7f71-ba2e-3d525c1b2ae0`；B06 `01a21292-01dc-7a10-9460-545f221ad338`；B05 待创建；总编排副对话 `01a210fa-769d-7e70-b233-01f7a7e21336`。
 
 ## 阶段状态
 
@@ -61,8 +61,8 @@ W1 已完成并合并：B02 实时流/控制面（worktree `58ab347` → main `8
 | 0.1.2 | 实时事件与控制台回归修复 | done, verified（354/1） | 0.1.1 |
 | D00 | Desktop 前端契约 + transcript/模型目录 | done, merged, verified（362/1） | 0.1.2 |
 | D01 | Desktop 实时流 / 控制面 | done, merged, verified（375/1） | D00 |
-| D02a | Desktop 模型策略 / 真实目录 / effort | next | D01 |
-| D02b | Desktop Server 执行运行时 | blocked by D02a | D02a |
+| D02a | Desktop 模型策略 / 真实目录 / effort | done, merged `c156b32`, verified 408/1 | D01 |
+| D02b | Desktop Server 执行运行时 | next（B05） | D02a |
 
 ## 活跃工作
 
@@ -96,6 +96,7 @@ W1 已完成并合并：B02 实时流/控制面（worktree `58ab347` → main `8
 | H06c | 可见对话 `01a20868-96e2-7791-9ccd-609a4d37eb7e`（pro high） | 自持有 `WorkerAgentExecutor`、真实 `ThreadedExecutor` 联调 | `.codex/worktrees/3f45/Hive` | done, merged `46d381d`, verified 190/3 |
 | H08 | 可见对话 `01a2084e-56e9-75e2-88e3-07327a218ac6`（glm-5.3 max → pro high） | `crates/hive-server`、11 路由、SSE、最小控制台 | `.codex/worktrees/aa44/Hive` | done, merged `e720968` |
 | H09 设计 | 可见对话 `01a20812-2ebb-7e32-b375-a703c9313edc`（pro high） | 只写 `docs/design/H09-recovery-observability.md` | main `f5ef9b4` | done, ADR 0005 accepted |
+| B06 | 可见对话 `01a21292-01dc-7a10-9460-545f221ad338`（`qoder-cn/hmodel` max） | `hive-llm` 真实目录、`ChatRequest/AgentSpec/NodeSpec` effort、执行前 fail-closed 校验；不改 schema | `.codex/worktrees/37c6/Hive`，基线 `83a0068` | done, merged `c156b32`, verified 408/1 |
 
 合并基线：`7539078`（0.1.2 发布证据提交；主仓复验 `All checks passed`，354 passed / 1 ignored）。H08、H06b、H06c、H10、H03b-1、H09a、H03b-2、H06d-2、H09b、H09d、H03b-3、H03b-4、H09c、H11、H13 的测试均作为不退化门槛；V6 已由 H09b 落地并冻结，H11/H12/0.1.1/0.1.2 未改迁移 SQL。
 
@@ -105,7 +106,7 @@ R08 审计结论：无 P0。P1-1/P1-2 已由 H09d 修复（启动恢复接线、
 
 仓库卫生：`1453238` 因 `core.autocrlf=true` 把全仓重写成 CRLF；`f5ef9b4` 已加 `.gitattributes`（`* text=auto eol=lf`）并规范化，当前相对 `18f8d80` 只剩 3 个文件 7 行差异。
 
-远端状态（2026-11-25）：`origin=https://github.com/CommitByRyan/Hive.git`；0.1.2 已推送，`origin/main=38a7fa5`。桌面 W1 合并后本地 `main` 已领先 15 个提交，尚未 push；后续桌面提交继续等待用户明确授权。
+远端状态（2026-11-25）：`origin=https://github.com/CommitByRyan/Hive.git`；0.1.2 已推送，`origin/main=38a7fa5`。桌面 W1 与 B06 合并后本地 `main` 已领先 30 个提交，尚未 push；后续桌面提交继续等待用户明确授权。
 
 契约同步：`PROTOCOL.md` 已加入 ADR 0005 与 ADR 0006；`routine.*` 非触发事件使用系统作用域 `m_00000000-0000-4000-8000-000000000000`，合法但不是 `missions` 行。H09b 已按 ADR 0006 收口并合并：`SYSTEM_SCOPE_MISSION_ID` 为单一常量，`routine.triggered` 使用真实 Mission，`list_missions` 不含系统作用域。
 
@@ -248,4 +249,5 @@ R08 审计结论：无 P0。P1-1/P1-2 已由 H09d 修复（启动恢复接线、
 | 2026-11-25 | 0.1.2 修复 | `AppState` 引用计数生命周期；Console 注册 34 个命名 SSE 事件并用 health 保留水位初始化游标 | `cf9103b`；指导对话 `01a20df1-48db-7263-a781-9b20522713ec` |
 | 2026-11-25 | 0.1.2 测试 | Router → EventBus → 后台桥 → `/api/events` 的 `message.user` 实时链路；控制台静态回归覆盖全部事件名 | `933dc0d`；`scripts/verify.ps1` 354 passed / 1 ignored |
 | 2026-11-25 | 0.1.2 发布 | 版本 0.1.2、CHANGELOG/RELEASE/README/packaging；候选包与最终包、二进制一致性、18770/18771 干净演练 | `e351bd7` + `7539078`；zip SHA256 `6c3ccc0f…ddedad`；未 push |
+| 2026-11-25 | B06 | 真实 Magpie 目录、`reasoning_effort` 贯通、未配置目录默认拒绝、HungerG low/high/max | worktree `310aeea` → main `c156b32`；`scripts/verify.ps1` 408 passed / 1 ignored；独立审计 P0/P1/P2 清零 |
 

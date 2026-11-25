@@ -2,21 +2,21 @@
 
 > 桌面子项目唯一看板。由 H00-D 维护；H00-D 只改本文件与 `docs/desktop/ORCHESTRATION.md`，不改根 `WHITEBOARD.md`。
 > 所有桌面实现对话开工前先读本文件、`docs/desktop/ORCHESTRATION.md` 与根 `AGENTS.md`。
-> 最近更新：2026-11-25（B05D 设计收口、B06 前置、模型路由切换 HungerG）
+> 最近更新：2026-11-25（B06 已合并，B05 进入实现）
 
 ## 0. 结论先行
 
 Hive Desktop = Rust 后端（复用现有 `hive-server`/执行内核）+ Tauri 2 + React 19 + TypeScript。不是 Electron，不是浏览器套壳。
 前端定位：Codex 式本地多 Agent 操作台，三模式 Thread（Mission 对话）/ Plan（DAG/Agent）/ Review（diff/worktree/审批）。
-W0（F00 契约 + B01 transcript/模型目录）、W1 B02、W2 B03 均已合并；B05D 已由 H00 收口（ADR 0010）。B06（真实模型目录 + `reasoning_effort`）是 B05 的前置包，B05 等 B06 合并后再开。F01/F02 仍 blocked-on-user。
+W0（F00 契约 + B01 transcript/模型目录）、W1 B02、W2 B03/B05D/B06 均已合并。B06 已交付真实 Magpie 目录、`reasoning_effort` 贯通和默认 fail-closed 校验（`c156b32`，408 passed / 1 ignored）。B05 Server 执行运行时现在开始。F01/F02 仍 blocked-on-user。
 
 ## 1. 当前基线
 
 - 仓库：`D:\Downloads\24096\Documents\AAA_codex_code\Hive`
-- 代码基线：`378dce8`（B03 合并后）；`docs/desktop` 编排与 B05D 设计另有文档提交，以 `git log -1` 为准。
+- 代码基线：`c156b32`（B06 合并后）；白板/编排文档提交另计，以 `git log -1` 为准。
 - Rust workspace + HTTP/SSE + 极简 Web 控制台；SQLite schema V7（B01 已加 `agent_messages`），事件 schema V1，Handoff schema V1。
 - 远端 `origin=https://github.com/CommitByRyan/Hive.git`；`origin/main=38a7fa5`（0.1.2 已推送）。
-- main 领先 `origin/main`（W0/W1/W2 实现、`docs/desktop/` 编排、PROTOCOL 收口、B05D/ADR 文档），未 push。
+- main 领先 `origin/main` 30 个提交（W0/W1/W2 实现、`docs/desktop/` 编排、PROTOCOL 收口、B05D/ADR、B06），未 push。
 - 本机 Magpie 网关 `http://127.0.0.1:3425/v1`；`auto/*` 组 9 个模型，`workbuddy/*`/`workbuddy-ai/*`/`qoder-cn/*` 为固定路由备选。
 
 ## 2. 后端缺口（桌面必须补齐，不假设已有）
@@ -97,7 +97,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 |---|---|---|
 | W0 | F00 + B01 | F00 main 单文件产出；B01 独立 worktree |
 | W1 | B02 + F01 | B02 已合并；F01 blocked-on-user |
-| W2 | B03 done → B05D done → B06 → B05 | B03 已合并；B05D 已收口；B06 先补真实目录/effort；B05 等 B06 合并；F02 blocked-on-user |
+| W2 | B03 done → B05D done → B06 done → B05 active | B03/B05D/B06 已合并；B05 进行中；F02 blocked-on-user |
 | W3 | B04 + F03 | B04 后端；F03 前端（需 F02+B05） |
 | W4 | F04 + F05 | 双前端写者（需 F02+F03） |
 | W5 | F06 + F07 | 双前端写者（F06 需 B04） |
@@ -135,20 +135,21 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | B02 实时流/控制面 | `01a21121-8c26-7991-9e9e-f2248fad439e` | `auto/deepseek-v4-pro` xhigh | `hive-llm`/`hive-agent`/`hive-runtime`/`hive-server`；agent.delta + pause/resume/cancel/retry/abort + approval 完整参数；ADR 0008 | worktree `58ab347` → main `8bb339f` | done, merged |
 | B03 Tauri 后端集成 | `01a211cd-9df8-7dc3-84ff-e482c6651c6a` | `auto/deepseek-v4.1-flash` high | `hive-config`（仅 `HIVE_PORT=0`）、`hive-server`（origin/CORS/token/ready/shutdown）、ADR 0009 | worktree `91bf16e`+`5ed7dfe` → main `21f3679`/`378dce8` | done, merged |
 | B05D Server 运行时设计 | `01a211e1-0d30-7f71-ba2e-3d525c1b2ae0` | `auto/deepseek-v4-pro` xhigh（生成）；H00 收口用 HungerG max | 只写 `docs/design/B05-server-runtime.md`；不写代码、不跑 cargo | worktree `a25d` `f6b9f1a` → main `3527692`；H00 `09800eb`；ADR 0010 | done, design accepted |
-| B06 模型策略与真实目录 | `01a21292-01dc-7a10-9460-545f221ad338` | `qoder-cn/hmodel` max | `ModelCatalog` 真实加载、`ChatRequest/AgentSpec/NodeSpec` effort、目录校验；不改 schema | worktree `37c6`，基线 `83a0068` | active，B05 前置 |
-| B05 Server 执行运行时 | — | `qoder-cn/hmodel` max | `hive-server` 驱动 executor/runner、planner、`delta_tx` 生产者；等 B06 合并后给 prompt | — | registered，blocked by B06 |
+| B06 模型策略与真实目录 | `01a21292-01dc-7a10-9460-545f221ad338` | `qoder-cn/hmodel` max | `ModelCatalog` 真实加载、`ChatRequest/AgentSpec/NodeSpec` effort、执行前 fail-closed 校验；不改 schema | worktree `310aeea` → main `c156b32` | done, merged, verified 408/1 |
+| B05 Server 执行运行时 | 待创建 | `qoder-cn/hmodel` max | `hive-server` 驱动 executor/runner、planner、`delta_tx` 生产者；必须走 `AppState::model_gateway` | — | active, next |
 | F01 Tauri 壳（W1） | — | `auto/glm-5.3` high | `desktop/` 窗口/IPC 桩/sidecar 骨架 | — | blocked-on-user（npm/MSVC 授权前不创建） |
 
 - B01 worktree：`C:\Users\24096\.codex\worktrees\dbfe\Hive`（detached HEAD，基线 `5efd2bd`）。
 - B02 worktree：`C:\Users\24096\.codex\worktrees\7492\Hive`（detached HEAD，基线 `67cf970`）。
 - B03 worktree：`C:\Users\24096\.codex\worktrees\7a68\Hive`（detached HEAD，基线 `26c9b86`，已交付）。
 - B05D worktree：`C:\Users\24096\.codex\worktrees\a25d\Hive`（detached HEAD，基线 `9df0944`；只写设计文档）。
-- B06 worktree：`C:\Users\24096\.codex\worktrees\37c6\Hive`（detached HEAD，基线 `83a0068`）。
+- B06 worktree：`C:\Users\24096\.codex\worktrees\37c6\Hive`（detached HEAD `310aeea`，基线 `83a0068`，已交付）。
 - W0 派发基线 commit：`5efd2bd`（docs/desktop 白板与编排手册）。
 - W0 合并后 main：`f42e9b3`；`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored（hive-llm Magpie smoke）。
 - B02 合并后 main：`8bb339f`；`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。
 - B02 收口后 main：`26c9b86`；PROTOCOL §3/§10 已补 `mission.paused`/`mission.resumed` 与 dotted `kind` 规则。
 - B03 合并后 main：`378dce8`；worktree 独立 `test --workspace` 与 `verify.ps1` 均通过（393 passed / 1 ignored），main 合并后 `verify.ps1` 复跑通过；真实进程验证 port=35297、live=200、无 token=401、有 token=200、Tauri Origin 放行、写端点无 token=401、Ctrl-C 退出。
+- B06 合并后 main：`c156b32`；worktree `310aeea`；`scripts/verify.ps1` → `All checks passed`，408 passed / 1 ignored；独立审计 P0/P1/P2 清零。
 
 ## 10. 阻塞与决策
 
@@ -163,9 +164,9 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | B02 条件扩展 `hive-store`/`hive-types` | H00 条件批准：仅追加事务/查询与 EventKind，不改 schema/迁移/transcript 读语义；需 ADR 0008 + 事务测试 | H00 已批，B02 执行 |
 | EventKind JSON `kind` 现状 snake_case（如 `mission_paused`），而 SSE event 行/DB kind 列/前端契约要求 dotted（`mission.paused`） | H00 批准 B02 修：序列化统一 dotted、反序列化兼容旧 snake_case、加回归测试、ADR 0008 记录 | H00 已批，B02 执行 |
 | B03 条件扩展 `hive-config` | H00 条件批准：仅 `HIVE_PORT=0` 语义，不改其他配置契约 | H00 已批，B03 执行 |
-| B03 合并后先 B06 再 B05 | `hive-server` 共享文件串行；B05D 已收口；B06 补真实目录/effort，B05 等 B06 合并 | H00-D 守门 |
-| `hive-server` 主进程用 `ModelCatalog::new()`，真实 `/api/models` 为空 | F07 和 B05 planner 无法选择/校验模型；`/ready` 不能假装目录就绪 | B06 |
-| `ChatRequest`/`AgentSpec`/`NodeSpec` 没有 `reasoning_effort` | F07 的强度选择无法传到 provider；HungerG 只能靠默认强度 | B06 |
+| B03 合并后先 B06 再 B05 | `hive-server` 共享文件串行；B05D 已收口；B06 已合并，B05 现在开始 | H00-D 守门 |
+| `hive-server` 主进程用 `ModelCatalog::new()`，真实 `/api/models` 为空 | 已由 B06 修复：启动加载真实目录，目录不可用则 `/ready` fail-closed | B06 已完成 |
+| `ChatRequest`/`AgentSpec`/`NodeSpec` 没有 `reasoning_effort` | 已由 B06 贯通；B05 必须继续使用 `state.model_gateway` | B06 已完成 |
 | `plan.created` 既有 payload 只有 node_id/deps，没有 role/model/objective | 重启无法重建可执行的 Plan，F05 也无法显示节点语义 | B05（ADR 0010 追加可选 `steps[]`） |
 | B05 需要 Mission `queued→planning→running` 与预算扣减的同事务方法 | 不改 schema 就无法复用现有状态+事件原子性 | B05 仅追加 store 方法，H00 已条件批准 |
 | Tauri Windows 原生构建缺 MSVC（只有 stable-x86_64-pc-windows-gnu，cl.exe/link.exe 未找到） | F01/B03 若触及原生构建，先报阻塞并等授权 | H00/用户授权 |
@@ -186,6 +187,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 5. F01 验收：`desktop/` 能拉起窗口、IPC 桩可调用、sidecar 骨架存在；不写“IPC 能读 health/state”。Tauri→Hive 真正联调归 F03（B03 合并后验证）。
 6. B02 已完成，实际使用 `auto/deepseek-v4-pro` xhigh；自 2026-11-25 起 B05/B04 改用 `qoder-cn/hmodel` max，不再新派 V4 Pro。F01 用 `auto/glm-5.3` high。
 7. B05D 设计接受，ADR 0010 生效；`hive-planner` 新建，Plan 事件追加可选 `steps[]`/`usage`，v1 不新增 V8。
-8. B06 是 B05 的硬前置：真实 Magpie 目录、`reasoning_effort` 贯通、目录校验、HungerG low/high/max；B06 未合并前 B05 不得声称模型可选或执行可用。
+8. B06 已合并（`c156b32`）：真实 Magpie 目录、`reasoning_effort` 贯通、默认 fail-closed 目录校验、HungerG low/high/max。B05 必须通过 `AppState::model_gateway` 注入目录，不得裸用 `Gateway::new` 后直接发请求。
 9. B05 允许在 `hive-store` 追加 Mission 生命周期与预算辅助方法，但不得改 V1–V7 schema/迁移/transcript 读语义；需事务测试。
 10. 未来派发统一：深水区 `qoder-cn/hmodel` max；轻量工具/数据/打包 `auto/deepseek-v4.1-flash` high；不在同一轮实现中途换模型。
+11. B05 的 goal→Plan、executor 驱动、pause/cancel/retry、transcript/delta 与恢复验收，以 ADR 0010 + `docs/design/B05-server-runtime.md` §11 CP1–CP5 为准。
