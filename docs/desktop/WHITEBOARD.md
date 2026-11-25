@@ -16,7 +16,7 @@ W0（F00 契约 + B01 transcript/模型目录）、W1 B02、W2 B03/B05D/B06 均�
 - 代码基线：`c156b32`（B06 合并后）；白板/编排文档提交另计，以 `git log -1` 为准。
 - Rust workspace + HTTP/SSE + 极简 Web 控制台；SQLite schema V7（B01 已加 `agent_messages`），事件 schema V1，Handoff schema V1。
 - 远端 `origin=https://github.com/CommitByRyan/Hive.git`；`origin/main=38a7fa5`（0.1.2 已推送）。
-- main 领先 `origin/main` 30 个提交（W0/W1/W2 实现、`docs/desktop/` 编排、PROTOCOL 收口、B05D/ADR、B06），未 push。
+- main 领先 `origin/main` 31 个提交（W0/W1/W2 实现、`docs/desktop/` 编排、PROTOCOL 收口、B05D/ADR、B06、B05 派发），未 push。
 - 本机 Magpie 网关 `http://127.0.0.1:3425/v1`；`auto/*` 组 9 个模型，`workbuddy/*`/`workbuddy-ai/*`/`qoder-cn/*` 为固定路由备选。
 
 ## 2. 后端缺口（桌面必须补齐，不假设已有）
@@ -136,7 +136,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | B03 Tauri 后端集成 | `01a211cd-9df8-7dc3-84ff-e482c6651c6a` | `auto/deepseek-v4.1-flash` high | `hive-config`（仅 `HIVE_PORT=0`）、`hive-server`（origin/CORS/token/ready/shutdown）、ADR 0009 | worktree `91bf16e`+`5ed7dfe` → main `21f3679`/`378dce8` | done, merged |
 | B05D Server 运行时设计 | `01a211e1-0d30-7f71-ba2e-3d525c1b2ae0` | `auto/deepseek-v4-pro` xhigh（生成）；H00 收口用 HungerG max | 只写 `docs/design/B05-server-runtime.md`；不写代码、不跑 cargo | worktree `a25d` `f6b9f1a` → main `3527692`；H00 `09800eb`；ADR 0010 | done, design accepted |
 | B06 模型策略与真实目录 | `01a21292-01dc-7a10-9460-545f221ad338` | `qoder-cn/hmodel` max | `ModelCatalog` 真实加载、`ChatRequest/AgentSpec/NodeSpec` effort、执行前 fail-closed 校验；不改 schema | worktree `310aeea` → main `c156b32` | done, merged, verified 408/1 |
-| B05 Server 执行运行时 | 待创建 | `qoder-cn/hmodel` max | `hive-server` 驱动 executor/runner、planner、`delta_tx` 生产者；必须走 `AppState::model_gateway` | — | active, next |
+| B05 Server 执行运行时 | `01a212ba-6539-7ec2-89b8-fb6d1f1e9f3b` | `qoder-cn/hmodel` max | `hive-server` 驱动 executor/runner、planner、`delta_tx` 生产者；必须走 `AppState::model_gateway` | `C:\Users\24096\.codex\worktrees\b05a\Hive`，基线 `40acc8d` | active |
 | F01 Tauri 壳（W1） | — | `auto/glm-5.3` high | `desktop/` 窗口/IPC 桩/sidecar 骨架 | — | blocked-on-user（npm/MSVC 授权前不创建） |
 
 - B01 worktree：`C:\Users\24096\.codex\worktrees\dbfe\Hive`（detached HEAD，基线 `5efd2bd`）。
@@ -144,6 +144,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 - B03 worktree：`C:\Users\24096\.codex\worktrees\7a68\Hive`（detached HEAD，基线 `26c9b86`，已交付）。
 - B05D worktree：`C:\Users\24096\.codex\worktrees\a25d\Hive`（detached HEAD，基线 `9df0944`；只写设计文档）。
 - B06 worktree：`C:\Users\24096\.codex\worktrees\37c6\Hive`（detached HEAD `310aeea`，基线 `83a0068`，已交付）。
+- B05 worktree：`C:\Users\24096\.codex\worktrees\b05a\Hive`（分支 `codex/b05-server-runtime`，基线 `40acc8d`，进行中）。
 - W0 派发基线 commit：`5efd2bd`（docs/desktop 白板与编排手册）。
 - W0 合并后 main：`f42e9b3`；`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored（hive-llm Magpie smoke）。
 - B02 合并后 main：`8bb339f`；`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。
