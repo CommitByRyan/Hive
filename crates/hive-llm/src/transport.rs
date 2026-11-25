@@ -64,6 +64,13 @@ impl HttpResponse {
 pub trait ChatTransport {
     fn send(&self, request: &ChatRequest) -> Result<HttpResponse, LlmError>;
 
+    /// Whether this transport can deliver a token-level byte stream through
+    /// [`Self::stream`]. The default is `false` (a single buffered body); real
+    /// streaming providers override it to `true`.
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+
     /// Stream raw body chunks to `sink`. The default implementation performs a
     /// single non-streaming send and forwards the whole body.
     fn stream(
@@ -201,6 +208,7 @@ enum Scripted {
 pub struct MockTransport {
     script: Mutex<VecDeque<Scripted>>,
     requests: Mutex<Vec<ChatRequest>>,
+    streaming: bool,
 }
 
 impl MockTransport {
@@ -230,6 +238,11 @@ impl MockTransport {
         self.requests.lock().expect("mock requests lock").len()
     }
 
+    pub fn with_streaming(mut self) -> Self {
+        self.streaming = true;
+        self
+    }
+
     pub fn requests(&self) -> Vec<ChatRequest> {
         self.requests.lock().expect("mock requests lock").clone()
     }
@@ -251,6 +264,10 @@ impl MockTransport {
 }
 
 impl ChatTransport for MockTransport {
+    fn supports_streaming(&self) -> bool {
+        self.streaming
+    }
+
     fn send(&self, request: &ChatRequest) -> Result<HttpResponse, LlmError> {
         self.record(request);
         match self.next()? {

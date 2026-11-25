@@ -949,3 +949,374 @@ async fn transcript_paginates_with_turn_offset() {
     assert_eq!(second_body["turns"][0]["messages"][0]["content"], "a1");
     assert_eq!(second_body["has_more"], false);
 }
+
+#[tokio::test]
+async fn control_plane_rejects_invalid_transitions_with_409() {
+    use hive_types::MissionState;
+
+    let mut store = Store::open_in_memory().expect("store");
+    let queued = store.create_mission("queued", "g", 0).expect("mission");
+    let terminal = store.create_mission("terminal", "g", 0).expect("mission");
+    store
+        .transition_mission(terminal.mission_id, MissionState::Cancelled, 1)
+        .expect("terminal");
+
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    );
+    let app = build_router(state);
+
+    for (action, id) in [
+        ("pause", queued.mission_id),
+        ("resume", queued.mission_id),
+        ("cancel", terminal.mission_id),
+    ] {
+        let uri = format!("/api/missions/{id}/{action}");
+        let response = app
+            .clone()
+            .oneshot(post_json(&uri, json!({})))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{action}");
+        let body = json_body(response).await;
+        assert_eq!(body["error"]["code"], "conflict", "{action}");
+    }
+}
+
+#[tokio::test]
+async fn pause_and_resume_persist_mission_events() {
+    use hive_types::MissionState;
+
+    let mut store = Store::open_in_memory().expect("store");
+    let mission = store.create_mission("m", "g", 0).expect("mission");
+    store
+        .transition_mission(mission.mission_id, MissionState::Planning, 1)
+        .expect("planning");
+    store
+        .transition_mission(mission.mission_id, MissionState::Running, 2)
+        .expect("running");
+
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    );
+    let app = build_router(state);
+
+    let pause_uri = format!("/api/missions/{}/pause", mission.mission_id);
+    let response = app
+        .clone()
+        .oneshot(post_json(&pause_uri, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["mission"]["state"], "paused");
+
+    let resume_uri = format!("/api/missions/{}/resume", mission.mission_id);
+    let response = app
+        .clone()
+        .oneshot(post_json(&resume_uri, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["mission"]["state"], "running");
+
+    let detail = app
+        .oneshot(get(&format!("/api/missions/{}", mission.mission_id)))
+        .await
+        .unwrap();
+    let detail_body = json_body(detail).await;
+    let kinds: Vec<&str> = detail_body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"mission.paused"), "{kinds:?}");
+    assert!(kinds.contains(&"mission.resumed"), "{kinds:?}");
+}
+
+#[tokio::test]
+async fn control_plane_rejects_repeat_operations_with_409() {
+    use hive_types::MissionState;
+
+    let mut store = Store::open_in_memory().expect("store");
+    let mission = store.create_mission("m", "g", 0).expect("mission");
+    store
+        .transition_mission(mission.mission_id, MissionState::Planning, 1)
+        .expect("planning");
+    store
+        .transition_mission(mission.mission_id, MissionState::Running, 2)
+        .expect("running");
+
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    );
+    let app = build_router(state);
+
+    let pause_uri = format!("/api/missions/{}/pause", mission.mission_id);
+    let first_pause = app
+        .clone()
+        .oneshot(post_json(&pause_uri, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(first_pause.status(), StatusCode::OK);
+
+    let second_pause = app
+        .clone()
+        .oneshot(post_json(&pause_uri, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(second_pause.status(), StatusCode::CONFLICT);
+    let body = json_body(second_pause).await;
+    assert_eq!(body["error"]["code"], "conflict");
+
+    let resume_uri = format!("/api/missions/{}/resume", mission.mission_id);
+    let first_resume = app
+        .clone()
+        .oneshot(post_json(&resume_uri, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(first_resume.status(), StatusCode::OK);
+
+    let second_resume = app
+        .oneshot(post_json(&resume_uri, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(second_resume.status(), StatusCode::CONFLICT);
+    let body = json_body(second_resume).await;
+    assert_eq!(body["error"]["code"], "conflict");
+}
+
+#[tokio::test]
+async fn cancel_cascades_nodes_and_pending_approvals() {
+    use hive_store::{ApprovalInput, NewAgentSession};
+    use hive_types::{AttemptNo, LeaseToken, MissionState, ToolCallId};
+
+    let mut store = Store::open_in_memory().expect("store");
+    let mission = store.create_mission("m", "g", 0).expect("mission");
+    store
+        .transition_mission(mission.mission_id, MissionState::Planning, 1)
+        .expect("planning");
+    store
+        .transition_mission(mission.mission_id, MissionState::Running, 2)
+        .expect("running");
+    let run = store.create_run(mission.mission_id, 1).expect("run");
+    let node = store
+        .add_node(mission.mission_id, run.run_id, 3, 1)
+        .expect("node");
+    let session = store
+        .create_agent_session(&NewAgentSession {
+            mission_id: mission.mission_id,
+            run_id: Some(run.run_id),
+            node_id: node.node_id,
+            role: "worker",
+            model: "auto/auto",
+            system_prompt: "",
+            now_ms: 1,
+        })
+        .expect("session");
+    let turn = store
+        .start_turn(
+            session.session_id,
+            node.node_id,
+            AttemptNo::FIRST,
+            1,
+            "auto/auto",
+            2,
+        )
+        .expect("turn");
+    let tool_call_id = ToolCallId::new();
+    store
+        .insert_agent_message(&hive_store::NewAgentMessage {
+            mission_id: mission.mission_id,
+            turn_id: turn.turn_id,
+            ordinal: 0,
+            kind: hive_store::AgentMessageKind::ToolCall,
+            role: hive_store::AgentMessageRole::Assistant,
+            content: None,
+            arguments: Some("{\"path\":\"/tmp/x\"}"),
+            tool_call_id: Some(tool_call_id),
+            tool_name: Some("fs.write"),
+            now_ms: 3,
+        })
+        .expect("tool call");
+    store
+        .create_approval(&ApprovalInput {
+            mission_id: mission.mission_id,
+            run_id: Some(run.run_id),
+            node_id: node.node_id,
+            session_id: Some(session.session_id),
+            tool_call_id,
+            tool_name: "fs.write".to_owned(),
+            tool_version: 1,
+            request_hash: "deadbeef".to_owned(),
+            arguments_preview: "{}".to_owned(),
+            policy_version: "v1".to_owned(),
+            attempt_no: AttemptNo::FIRST,
+            lease_token: LeaseToken::generate(),
+            expires_at_ms: hive_store::now_ms() + 60_000,
+        })
+        .expect("approval");
+
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    );
+    let app = build_router(state);
+
+    let uri = format!("/api/missions/{}/cancel", mission.mission_id);
+    let response = app
+        .clone()
+        .oneshot(post_json(&uri, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["mission"]["state"], "cancelled");
+
+    let detail = app
+        .oneshot(get(&format!("/api/missions/{}", mission.mission_id)))
+        .await
+        .unwrap();
+    let detail_body = json_body(detail).await;
+    assert_eq!(detail_body["mission"]["state"], "cancelled");
+    assert_eq!(detail_body["nodes"][0]["state"], "cancelled");
+    assert_eq!(detail_body["approvals"][0]["state"], "cancelled");
+}
+
+#[tokio::test]
+async fn approval_get_returns_desensitized_arguments_and_null_diff() {
+    use hive_store::{ApprovalInput, NewAgentSession};
+    use hive_types::{AttemptNo, LeaseToken, ToolCallId};
+
+    let mut store = Store::open_in_memory().expect("store");
+    let mission = store.create_mission("m", "g", 0).expect("mission");
+    let run = store.create_run(mission.mission_id, 0).expect("run");
+    let node = store
+        .add_node(mission.mission_id, run.run_id, 3, 0)
+        .expect("node");
+    let session = store
+        .create_agent_session(&NewAgentSession {
+            mission_id: mission.mission_id,
+            run_id: Some(run.run_id),
+            node_id: node.node_id,
+            role: "worker",
+            model: "auto/auto",
+            system_prompt: "",
+            now_ms: 1,
+        })
+        .expect("session");
+    let turn = store
+        .start_turn(
+            session.session_id,
+            node.node_id,
+            AttemptNo::FIRST,
+            1,
+            "auto/auto",
+            2,
+        )
+        .expect("turn");
+    let tool_call_id = ToolCallId::new();
+    store
+        .insert_agent_message(&hive_store::NewAgentMessage {
+            mission_id: mission.mission_id,
+            turn_id: turn.turn_id,
+            ordinal: 0,
+            kind: hive_store::AgentMessageKind::ToolCall,
+            role: hive_store::AgentMessageRole::Assistant,
+            content: None,
+            arguments: Some("{\"api_key\":\"supersecret123\"}"),
+            tool_call_id: Some(tool_call_id),
+            tool_name: Some("fs.write"),
+            now_ms: 3,
+        })
+        .expect("tool call");
+    let approval = store
+        .create_approval(&ApprovalInput {
+            mission_id: mission.mission_id,
+            run_id: Some(run.run_id),
+            node_id: node.node_id,
+            session_id: Some(session.session_id),
+            tool_call_id,
+            tool_name: "fs.write".to_owned(),
+            tool_version: 1,
+            request_hash: "deadbeef".to_owned(),
+            arguments_preview: "{}".to_owned(),
+            policy_version: "v1".to_owned(),
+            attempt_no: AttemptNo::FIRST,
+            lease_token: LeaseToken::generate(),
+            expires_at_ms: hive_store::now_ms() + 60_000,
+        })
+        .expect("approval");
+
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    );
+    let app = build_router(state);
+
+    let response = app
+        .oneshot(get(&format!("/api/approvals/{}", approval.approval_id)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["id"], approval.approval_id.to_string());
+    assert_eq!(body["diff"], Value::Null);
+    let arguments = body["arguments"].to_string();
+    assert!(arguments.contains("<redacted>"), "{arguments}");
+    assert!(!arguments.contains("supersecret123"), "{arguments}");
+}
+
+#[tokio::test]
+async fn stream_endpoint_requires_mission_and_returns_sse() {
+    use hive_types::MissionId;
+
+    let mut store = Store::open_in_memory().expect("store");
+    let mission = store.create_mission("m", "g", 0).expect("mission");
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    );
+    let app = build_router(state);
+
+    let missing = app
+        .clone()
+        .oneshot(get(&format!("/api/missions/{}/stream", MissionId::new())))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    let response = app
+        .oneshot(get(&format!("/api/missions/{}/stream", mission.mission_id)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let content_type = response.headers()[header::CONTENT_TYPE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(content_type, "text/event-stream; charset=utf-8");
+}

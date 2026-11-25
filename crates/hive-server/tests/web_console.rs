@@ -1,4 +1,4 @@
-const NAMED_EVENT_KINDS: [&str; 34] = [
+const NAMED_EVENT_KINDS: [&str; 36] = [
     "mission.created",
     "mission.started",
     "plan.created",
@@ -22,6 +22,8 @@ const NAMED_EVENT_KINDS: [&str; 34] = [
     "mission.summary",
     "mission.done",
     "mission.failed",
+    "mission.paused",
+    "mission.resumed",
     "mission.cancelled",
     "message.user",
     "routine.created",

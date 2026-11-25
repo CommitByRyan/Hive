@@ -551,6 +551,153 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound(format!("mission {mission_id}")))
     }
 
+    /// Pause a running Mission and its running Runs in one transaction,
+    /// emitting the caller-supplied `mission.paused` event in the same commit.
+    pub fn pause_mission_and_emit(
+        &mut self,
+        mission_id: MissionId,
+        event: &EventInput,
+        now_ms: i64,
+    ) -> StoreResult<(MissionRecord, EventEnvelope)> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mission = query_mission(&tx, mission_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("mission {mission_id}")))?;
+        if mission.state != MissionState::Running {
+            return Err(StoreError::Conflict(format!(
+                "mission {mission_id} is {}, expected running",
+                mission.state.as_str()
+            )));
+        }
+        tx.execute(
+            "UPDATE missions SET state = 'paused', updated_at_ms = ?1 WHERE mission_id = ?2",
+            params![now_ms, mission_id.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE runs SET state = 'paused', updated_at_ms = ?1 WHERE mission_id = ?2 AND state = 'running'",
+            params![now_ms, mission_id.to_string()],
+        )?;
+        let envelope = insert_event(&tx, event)?;
+        tx.commit()?;
+        let mission = query_mission(&self.conn, mission_id)?.expect("mission was just updated");
+        Ok((mission, envelope))
+    }
+
+    /// Resume a paused Mission and its paused Runs in one transaction,
+    /// emitting the caller-supplied `mission.resumed` event in the same commit.
+    pub fn resume_mission_and_emit(
+        &mut self,
+        mission_id: MissionId,
+        event: &EventInput,
+        now_ms: i64,
+    ) -> StoreResult<(MissionRecord, EventEnvelope)> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mission = query_mission(&tx, mission_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("mission {mission_id}")))?;
+        if mission.state != MissionState::Paused {
+            return Err(StoreError::Conflict(format!(
+                "mission {mission_id} is {}, expected paused",
+                mission.state.as_str()
+            )));
+        }
+        tx.execute(
+            "UPDATE missions SET state = 'running', updated_at_ms = ?1 WHERE mission_id = ?2",
+            params![now_ms, mission_id.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE runs SET state = 'running', updated_at_ms = ?1 WHERE mission_id = ?2 AND state = 'paused'",
+            params![now_ms, mission_id.to_string()],
+        )?;
+        let envelope = insert_event(&tx, event)?;
+        tx.commit()?;
+        let mission = query_mission(&self.conn, mission_id)?.expect("mission was just updated");
+        Ok((mission, envelope))
+    }
+
+    /// Cancel a non-terminal Mission, cascading to all non-terminal Runs,
+    /// non-terminal Nodes and pending Approvals in one transaction. Emits the
+    /// caller-supplied `mission.cancelled` event plus one `node.cancelled`
+    /// event per cancelled node in the same commit.
+    pub fn cancel_mission_cascade_and_emit(
+        &mut self,
+        mission_id: MissionId,
+        event: &EventInput,
+        now_ms: i64,
+    ) -> StoreResult<(MissionRecord, Vec<EventEnvelope>)> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mission = query_mission(&tx, mission_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("mission {mission_id}")))?;
+        if mission.state.is_terminal() {
+            return Err(StoreError::Conflict(format!(
+                "mission {mission_id} is terminal",
+            )));
+        }
+        tx.execute(
+            "UPDATE missions SET state = 'cancelled', updated_at_ms = ?1 WHERE mission_id = ?2",
+            params![now_ms, mission_id.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE runs SET state = 'cancelled', updated_at_ms = ?1 WHERE mission_id = ?2 AND state NOT IN ('done','failed','cancelled')",
+            params![now_ms, mission_id.to_string()],
+        )?;
+
+        let mut envelopes = Vec::new();
+        envelopes.push(insert_event(&tx, event)?);
+        let nodes = query_nodes_by_mission(&tx, mission_id)?;
+        for node in nodes {
+            if node.state.is_terminal() || !node.state.can_transition_to(NodeState::Cancelled) {
+                continue;
+            }
+            tx.execute(
+                "UPDATE nodes SET state = 'cancelled', lease_token = NULL, lease_owner = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?1 WHERE node_id = ?2",
+                params![now_ms, node.node_id.to_string()],
+            )?;
+            let cancelled = EventInput {
+                event_id: EventId::new(),
+                kind: EventKind::NodeCancelled,
+                mission_id,
+                run_id: Some(node.run_id),
+                node_id: Some(node.node_id),
+                session_id: None,
+                attempt_no: Some(node.attempt_no),
+                trace_id: None,
+                payload: json!({ "reason": "mission_cancelled" }),
+            };
+            envelopes.push(insert_event(&tx, &cancelled)?);
+        }
+        tx.execute(
+            "UPDATE approvals SET state = 'cancelled', decided_at_ms = ?1 WHERE mission_id = ?2 AND state = 'pending'",
+            params![now_ms, mission_id.to_string()],
+        )?;
+        tx.commit()?;
+        let mission = query_mission(&self.conn, mission_id)?.expect("mission was just updated");
+        Ok((mission, envelopes))
+    }
+
+    /// Read the full tool-call arguments persisted in V7 `agent_messages` for
+    /// a given tool call, when the producing executor has already written them.
+    pub fn find_agent_message_arguments(
+        &self,
+        tool_call_id: ToolCallId,
+    ) -> StoreResult<Option<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT arguments FROM agent_messages WHERE tool_call_id = ?1 AND kind = 'tool_call' ORDER BY message_seq ASC LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(params![tool_call_id.to_string()], |row| {
+            row.get::<_, Option<String>>(0)
+        })?;
+        match rows.next() {
+            Some(Ok(arguments)) => Ok(arguments),
+            Some(Err(error)) => Err(StoreError::from(error)),
+            None => Ok(None),
+        }
+    }
+
     pub fn get_run(&self, run_id: RunId) -> StoreResult<Option<RunRecord>> {
         query_run(&self.conn, run_id)
     }
@@ -4648,6 +4795,31 @@ mod tests {
         assert!(matches!(error, StoreError::DuplicateEvent(_)));
         assert_eq!(store.latest_seq().expect("latest"), Some(1));
         assert_eq!(store.read_all_events().expect("all").len(), 1);
+    }
+
+    #[test]
+    fn event_envelope_json_uses_dotted_kind_column() {
+        let (mut store, mission, _run, _node) = setup();
+        store
+            .append_event(&event(
+                mission.mission_id,
+                None,
+                EventKind::MissionPaused,
+                None,
+            ))
+            .expect("append");
+
+        let (kind_column, envelope_json): (String, String) = store
+            .conn
+            .query_row(
+                "SELECT kind, envelope_json FROM events WHERE seq = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("row");
+        assert_eq!(kind_column, "mission.paused");
+        let value: serde_json::Value = serde_json::from_str(&envelope_json).expect("envelope json");
+        assert_eq!(value["kind"], "mission.paused");
     }
 
     #[test]

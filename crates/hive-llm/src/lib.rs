@@ -7,6 +7,7 @@
 
 mod accumulate;
 mod catalog;
+mod delta;
 mod error;
 mod gateway;
 mod retry;
@@ -19,6 +20,7 @@ pub use accumulate::{
     CompletedToolCall, PendingToolCall, SseAction, StreamAccumulator, ToolCallAccumulator,
 };
 pub use catalog::{ModelCapabilities, ModelCatalog, ModelEntry, ModelsResponse};
+pub use delta::{stream_deltas, StreamDelta};
 pub use error::{ApiErrorBody, LlmError};
 pub use gateway::Gateway;
 pub use retry::{FailureKind, RetryDecision, RetryPolicy};

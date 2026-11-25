@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use hive_events::{EventBus, MissionFilter};
 use hive_llm::ModelCatalog;
-use hive_runtime::{global_metrics, RetentionPolicy};
+use hive_runtime::{global_metrics, AgentDelta, RetentionPolicy};
 use hive_store::Store;
 use hive_types::{EventEnvelope, EventInput};
 use tokio::sync::broadcast;
@@ -23,6 +23,7 @@ pub struct AppState {
     pub store: Arc<Mutex<Store>>,
     pub bus: Arc<EventBus>,
     pub events_tx: broadcast::Sender<EventEnvelope>,
+    pub delta_tx: broadcast::Sender<AgentDelta>,
     pub latest_seq: Arc<AtomicU64>,
     shutdown: Arc<AtomicBool>,
     live: Arc<AtomicUsize>,
@@ -35,12 +36,14 @@ pub struct AppState {
 impl AppState {
     pub fn new(store: Store, catalog: ModelCatalog, mode: String, host: String, port: u16) -> Self {
         let (events_tx, _receiver) = broadcast::channel(SSE_QUEUE_CAPACITY);
+        let (delta_tx, _receiver) = broadcast::channel(SSE_QUEUE_CAPACITY);
         let latest_seq = Arc::new(AtomicU64::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
         let state = Self {
             store: Arc::new(Mutex::new(store)),
             bus: Arc::new(EventBus::new()),
             events_tx,
+            delta_tx,
             latest_seq,
             shutdown: shutdown.clone(),
             live: Arc::new(AtomicUsize::new(1)),
@@ -69,6 +72,10 @@ impl AppState {
     pub fn broadcast(&self, envelope: &EventEnvelope) {
         self.latest_seq.store(envelope.seq, Ordering::Relaxed);
         self.bus.publish(envelope);
+    }
+
+    pub fn publish_delta(&self, delta: &AgentDelta) {
+        let _ = self.delta_tx.send(delta.clone());
     }
 
     pub fn append_event(&self, input: &EventInput) -> Result<EventEnvelope, ApiError> {
@@ -163,6 +170,7 @@ impl Clone for AppState {
             store: self.store.clone(),
             bus: self.bus.clone(),
             events_tx: self.events_tx.clone(),
+            delta_tx: self.delta_tx.clone(),
             latest_seq: self.latest_seq.clone(),
             shutdown: self.shutdown.clone(),
             live: self.live.clone(),

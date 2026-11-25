@@ -6,7 +6,10 @@ use serde_json::Value;
 
 use crate::error::LlmError;
 use crate::sse::SseEvent;
-use crate::wire::{parse_arguments, ChatChunk, ChunkChoice, FinishReason, Usage};
+use crate::wire::{
+    parse_arguments, ChatChunk, ChatResponse, Choice, ChunkChoice, FinishReason, FunctionCall,
+    Message, Role, ToolCall, Usage,
+};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PendingToolCall {
@@ -186,6 +189,40 @@ impl StreamAccumulator {
             });
         }
         Ok(completed)
+    }
+
+    /// Project the accumulated stream back into a non-streaming [`ChatResponse`]
+    /// shape so a caller can keep one code path after streaming completes.
+    pub fn into_chat_response(&self, model: &str) -> ChatResponse {
+        let content = (!self.content.is_empty()).then(|| self.content.clone());
+        let tool_calls = self
+            .tool_calls
+            .values()
+            .map(|call| ToolCall {
+                id: call.id.clone(),
+                kind: "function".to_owned(),
+                function: FunctionCall {
+                    name: call.name.clone().unwrap_or_default(),
+                    arguments: call.arguments.clone(),
+                },
+            })
+            .collect::<Vec<_>>();
+        let tool_calls = (!tool_calls.is_empty()).then_some(tool_calls);
+        ChatResponse {
+            model: model.to_owned(),
+            choices: vec![Choice {
+                index: 0,
+                finish_reason: self.finish_reason.clone(),
+                message: Message {
+                    role: Role::Assistant,
+                    content,
+                    tool_calls,
+                    ..Message::default()
+                },
+            }],
+            usage: self.usage.clone(),
+            ..ChatResponse::default()
+        }
     }
 
     /// Rough completion-token estimate used until authoritative `usage` lands.

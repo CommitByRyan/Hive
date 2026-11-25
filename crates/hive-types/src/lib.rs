@@ -772,8 +772,7 @@ impl ApprovalState {
 
 impl_state_display_from_str!(ApprovalState, "ApprovalState");
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum EventKind {
     MissionCreated,
     MissionStarted,
@@ -798,6 +797,8 @@ pub enum EventKind {
     MissionSummary,
     MissionDone,
     MissionFailed,
+    MissionPaused,
+    MissionResumed,
     MissionCancelled,
     MessageUser,
     RoutineCreated,
@@ -837,6 +838,8 @@ impl EventKind {
             Self::MissionSummary => "mission.summary",
             Self::MissionDone => "mission.done",
             Self::MissionFailed => "mission.failed",
+            Self::MissionPaused => "mission.paused",
+            Self::MissionResumed => "mission.resumed",
             Self::MissionCancelled => "mission.cancelled",
             Self::MessageUser => "message.user",
             Self::RoutineCreated => "routine.created",
@@ -876,6 +879,8 @@ impl EventKind {
             "mission.summary" => Ok(Self::MissionSummary),
             "mission.done" => Ok(Self::MissionDone),
             "mission.failed" => Ok(Self::MissionFailed),
+            "mission.paused" => Ok(Self::MissionPaused),
+            "mission.resumed" => Ok(Self::MissionResumed),
             "mission.cancelled" => Ok(Self::MissionCancelled),
             "message.user" => Ok(Self::MessageUser),
             "routine.created" => Ok(Self::RoutineCreated),
@@ -892,6 +897,52 @@ impl EventKind {
                 value: other.to_owned(),
             }),
         }
+    }
+}
+
+/// `EventKind` JSON must match the dotted wire/DB form (`mission.paused`).
+/// Deserialization also accepts the legacy snake_case form (`mission_paused`)
+/// so pre-existing `events.envelope_json` rows still read back.
+impl Serialize for EventKind {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for EventKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct EventKindVisitor;
+
+        impl<'de> de::Visitor<'de> for EventKindVisitor {
+            type Value = EventKind;
+
+            fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a dotted or legacy snake_case event kind")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                EventKind::parse(value)
+                    .or_else(|_| {
+                        let legacy = value
+                            .split_once('_')
+                            .map(|(domain, rest)| format!("{domain}.{rest}"))
+                            .unwrap_or_else(|| value.to_owned());
+                        EventKind::parse(&legacy)
+                    })
+                    .map_err(|_| de::Error::custom(format!("unknown event kind `{value}`")))
+            }
+        }
+
+        deserializer.deserialize_str(EventKindVisitor)
     }
 }
 
@@ -1416,6 +1467,56 @@ mod tests {
         let json = serde_json::to_string(&envelope).expect("serialize");
         let decoded: EventEnvelope = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(decoded, envelope);
+    }
+
+    #[test]
+    fn event_kind_json_is_dotted_and_accepts_legacy_snake_case() {
+        let kind = EventKind::MissionPaused;
+        assert_eq!(kind.as_str(), "mission.paused");
+        assert_eq!(
+            serde_json::to_string(&kind).expect("serialize"),
+            "\"mission.paused\""
+        );
+        assert_eq!(
+            serde_json::from_str::<EventKind>("\"mission.paused\"").expect("dotted"),
+            EventKind::MissionPaused
+        );
+        assert_eq!(
+            serde_json::from_str::<EventKind>("\"mission_paused\"").expect("legacy"),
+            EventKind::MissionPaused
+        );
+        assert_eq!(
+            serde_json::from_str::<EventKind>("\"node_tool_started\"").expect("legacy node"),
+            EventKind::NodeToolStarted
+        );
+        assert_eq!(
+            serde_json::from_str::<EventKind>("\"node.tool_started\"").expect("dotted node"),
+            EventKind::NodeToolStarted
+        );
+    }
+
+    #[test]
+    fn event_envelope_json_kind_field_is_dotted() {
+        let input = EventInput {
+            event_id: EventId::new(),
+            kind: EventKind::MissionResumed,
+            mission_id: MissionId::new(),
+            run_id: None,
+            node_id: None,
+            session_id: None,
+            attempt_no: None,
+            trace_id: None,
+            payload: serde_json::json!({}),
+        };
+        let envelope = EventEnvelope::new(input, 9, "1970-01-01T00:00:00Z".to_owned());
+        let json = serde_json::to_string(&envelope).expect("serialize");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert_eq!(value["kind"], "mission.resumed");
+
+        // The same envelope serialized from legacy snake_case still decodes.
+        let legacy = json.replace("\"mission.resumed\"", "\"mission_resumed\"");
+        let decoded: EventEnvelope = serde_json::from_str(&legacy).expect("legacy decode");
+        assert_eq!(decoded.kind, EventKind::MissionResumed);
     }
 
     #[test]

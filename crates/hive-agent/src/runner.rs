@@ -1,11 +1,13 @@
 use std::time::Duration;
 
-use hive_llm::{ChatRequest, ChatResponse, ChatTransport, Gateway, Message, Role, Tool, Usage};
+use hive_llm::{
+    ChatRequest, ChatResponse, ChatTransport, Gateway, Message, Role, StreamDelta, Tool, Usage,
+};
 use hive_policy::RiskLevel;
-use hive_runtime::{emit_info, global_metrics, LogContext};
+use hive_runtime::{emit_info, global_metrics, AgentDelta, AgentDeltaKind, LogContext};
 use hive_store::{
-    now_rfc3339, AgentSessionState, BudgetDimension, LeaseGuard, NewTurnUsage, Store, TurnState,
-    UsageSource,
+    now_rfc3339, AgentMessageKind, AgentMessageRole, AgentSessionState, BudgetDimension,
+    LeaseGuard, NewAgentMessage, NewTurnUsage, Store, TurnState, UsageSource,
 };
 use hive_tools::{
     AllowAllApprovals, ApprovalGate, AuditSink, DenyApprovals, ToolCall, ToolContext,
@@ -13,8 +15,8 @@ use hive_tools::{
 };
 use hive_types::{
     AgentSessionId, ApprovalId, AttemptNo, EventId, EventInput, EventKind, Handoff,
-    HandoffProvenance, LeaseToken, MissionId, NodeId, NodeState, RunId, TraceId,
-    HANDOFF_SCHEMA_VERSION, HANDOFF_SUMMARY_MAX_BYTES,
+    HandoffProvenance, LeaseToken, MissionId, NodeId, NodeState, RunId, ToolCallId, TraceId,
+    TurnId, HANDOFF_SCHEMA_VERSION, HANDOFF_SUMMARY_MAX_BYTES,
 };
 use serde_json::{json, Map, Value};
 
@@ -60,6 +62,7 @@ pub struct AgentRunner<'a, T: ChatTransport> {
     lease_owner: String,
     lease_ttl: Duration,
     approval_policy: ApprovalPolicy,
+    delta_sink: Option<Box<dyn FnMut(AgentDelta) + 'a>>,
 }
 
 impl<'a, T: ChatTransport> AgentRunner<'a, T> {
@@ -71,6 +74,7 @@ impl<'a, T: ChatTransport> AgentRunner<'a, T> {
             lease_owner: format!("h04-{}", std::process::id()),
             lease_ttl: Duration::from_secs(DEFAULT_LEASE_SECONDS),
             approval_policy: ApprovalPolicy::Deny,
+            delta_sink: None,
         }
     }
 
@@ -89,6 +93,125 @@ impl<'a, T: ChatTransport> AgentRunner<'a, T> {
     pub fn with_approval_policy(mut self, policy: ApprovalPolicy) -> Self {
         self.approval_policy = policy;
         self
+    }
+
+    /// Attach an ephemeral `agent.delta` sink. When present and the transport
+    /// supports streaming, model text is emitted token-by-token; otherwise a
+    /// single coarse text delta is emitted per turn.
+    pub fn with_delta_sink(mut self, sink: impl FnMut(AgentDelta) + 'a) -> Self {
+        self.delta_sink = Some(Box::new(sink));
+        self
+    }
+
+    fn persist_agent_message(&mut self, input: &NewAgentMessage<'_>) -> Result<(), AgentError> {
+        self.store
+            .insert_agent_message(input)
+            .map_err(AgentError::Store)?;
+        Ok(())
+    }
+
+    fn complete_turn(
+        &mut self,
+        request: &ChatRequest,
+        streaming: bool,
+        delta_sink: &mut Option<Box<dyn FnMut(AgentDelta) + 'a>>,
+        ctx: &DeltaContext,
+    ) -> Result<ChatResponse, hive_llm::LlmError> {
+        if streaming {
+            let accumulator = self.gateway.stream_deltas(request, &mut |delta| {
+                let Some(sink) = delta_sink.as_deref_mut() else {
+                    return Ok(());
+                };
+                match delta {
+                    StreamDelta::Text { delta } => {
+                        emit_delta_frame(sink, ctx, 0, AgentDeltaKind::Text, |frame| {
+                            frame.delta = Some(delta);
+                        });
+                    }
+                    StreamDelta::ToolCallStart { index, id, name } => {
+                        emit_delta_frame(
+                            sink,
+                            ctx,
+                            tool_call_index(index),
+                            AgentDeltaKind::ToolCallStart,
+                            |frame| {
+                                frame.tool_call_id = id;
+                                frame.tool_name = name;
+                            },
+                        );
+                    }
+                    StreamDelta::ToolCallEnd { index, arguments } => {
+                        emit_delta_frame(
+                            sink,
+                            ctx,
+                            tool_call_index(index),
+                            AgentDeltaKind::ToolCallEnd,
+                            |frame| {
+                                frame.arguments = Some(arguments);
+                            },
+                        );
+                    }
+                }
+                Ok(())
+            })?;
+            Ok(accumulator.into_chat_response(&ctx.model))
+        } else {
+            let response = self.gateway.complete(request)?;
+            if let Some(sink) = delta_sink.as_deref_mut() {
+                let output_text = response.text().unwrap_or_default().to_owned();
+                if !output_text.trim().is_empty() {
+                    emit_delta_frame(sink, ctx, 0, AgentDeltaKind::Text, |frame| {
+                        frame.delta = Some(output_text);
+                    });
+                }
+                let tool_calls = response
+                    .message()
+                    .and_then(|message| message.tool_calls.clone())
+                    .unwrap_or_default();
+                for (index, call) in tool_calls.iter().enumerate() {
+                    let ordinal = tool_call_index(index);
+                    emit_delta_frame(sink, ctx, ordinal, AgentDeltaKind::ToolCallStart, |frame| {
+                        frame.tool_call_id = call.id.clone();
+                        frame.tool_name = Some(call.name().to_owned());
+                    });
+                    emit_delta_frame(sink, ctx, ordinal, AgentDeltaKind::ToolCallEnd, |frame| {
+                        frame.arguments = Some(normalize_arguments(&call.function.arguments));
+                    });
+                }
+            }
+            Ok(response)
+        }
+    }
+
+    fn record_tool_result(
+        &mut self,
+        delta_sink: &mut Option<Box<dyn FnMut(AgentDelta) + 'a>>,
+        ctx: &DeltaContext,
+        ordinal: u32,
+        tool_call_id: ToolCallId,
+        tool_name: &str,
+        content: &str,
+    ) -> Result<(), AgentError> {
+        self.persist_agent_message(&NewAgentMessage {
+            mission_id: ctx.mission_id,
+            turn_id: ctx.turn_id,
+            ordinal,
+            kind: AgentMessageKind::Text,
+            role: AgentMessageRole::Tool,
+            content: Some(content),
+            arguments: None,
+            tool_call_id: Some(tool_call_id),
+            tool_name: Some(tool_name),
+            now_ms: now_ms(),
+        })?;
+        if let Some(sink) = delta_sink.as_mut() {
+            emit_delta_frame(sink, ctx, ordinal, AgentDeltaKind::ToolResult, |frame| {
+                frame.tool_call_id = Some(tool_call_id.to_string());
+                frame.tool_name = Some(tool_name.to_owned());
+                frame.summary = Some(content.to_owned());
+            });
+        }
+        Ok(())
     }
 
     pub fn run_node(
@@ -164,6 +287,7 @@ impl<'a, T: ChatTransport> AgentRunner<'a, T> {
             .with_session(session)
             .with_model(spec.model.as_str());
         emit_info("hive_agent", "node execution started", &log_context);
+        let mut delta_sink = self.delta_sink.take();
 
         if cancel.is_cancelled() {
             return self.cancel_node(scope, &guard, NodeState::Leased, 0);
@@ -263,33 +387,52 @@ impl<'a, T: ChatTransport> AgentRunner<'a, T> {
                 return self.fail_budget(scope, &guard, "tokens", turn_index);
             }
 
+            let streaming = delta_sink.is_some() && self.gateway.transport().supports_streaming();
             let mut request = ChatRequest::new(spec.model.clone(), messages.clone())
                 .with_max_tokens(spec.max_tokens);
+            if streaming {
+                request = request.streaming();
+            }
             if !tools.is_empty() {
                 request.tools = Some(tools.clone());
             }
 
-            let response = match self.gateway.complete(&request) {
-                Ok(response) => response,
-                Err(error) => {
-                    let message = error.to_string();
-                    self.store.finish_turn(
-                        turn.turn_id,
-                        TurnState::Failed,
-                        None,
-                        "",
-                        0,
-                        now_ms(),
-                    )?;
-                    self.fail_node(scope, &guard, turn_index, &message)?;
-                    self.store.set_agent_session_state(
-                        session,
-                        AgentSessionState::Failed,
-                        now_ms(),
-                    )?;
-                    return Err(AgentError::Llm(error));
-                }
+            let delta_ctx = DeltaContext {
+                mission_id,
+                node,
+                session,
+                turn_id: turn.turn_id,
+                attempt_no: guard.attempt_no,
+                model: spec.model.clone(),
             };
+            let response =
+                match self.complete_turn(&request, streaming, &mut delta_sink, &delta_ctx) {
+                    Ok(response) => response,
+                    Err(error) => {
+                        if let Some(sink) = delta_sink.as_mut() {
+                            emit_delta_frame(sink, &delta_ctx, 0, AgentDeltaKind::Error, |delta| {
+                                delta.code = Some("llm_error".to_owned());
+                                delta.message = Some(error.to_string());
+                            });
+                        }
+                        let message = error.to_string();
+                        self.store.finish_turn(
+                            turn.turn_id,
+                            TurnState::Failed,
+                            None,
+                            "",
+                            0,
+                            now_ms(),
+                        )?;
+                        self.fail_node(scope, &guard, turn_index, &message)?;
+                        self.store.set_agent_session_state(
+                            session,
+                            AgentSessionState::Failed,
+                            now_ms(),
+                        )?;
+                        return Err(AgentError::Llm(error));
+                    }
+                };
 
             let output_text = response.text().unwrap_or_default().to_owned();
             let tool_calls = response
@@ -336,6 +479,41 @@ impl<'a, T: ChatTransport> AgentRunner<'a, T> {
                 });
                 messages.push(assistant);
 
+                let tool_call_ids: Vec<ToolCallId> =
+                    (0..tool_calls.len()).map(|_| ToolCallId::new()).collect();
+                let mut message_ordinal = 0u32;
+                if !output_text.trim().is_empty() {
+                    self.persist_agent_message(&NewAgentMessage {
+                        mission_id,
+                        turn_id: turn.turn_id,
+                        ordinal: message_ordinal,
+                        kind: AgentMessageKind::Text,
+                        role: AgentMessageRole::Assistant,
+                        content: Some(&output_text),
+                        arguments: None,
+                        tool_call_id: None,
+                        tool_name: None,
+                        now_ms: now_ms(),
+                    })?;
+                    message_ordinal += 1;
+                }
+                let tool_call_ordinal_base = message_ordinal;
+                for (index, call) in tool_calls.iter().enumerate() {
+                    self.persist_agent_message(&NewAgentMessage {
+                        mission_id,
+                        turn_id: turn.turn_id,
+                        ordinal: tool_call_ordinal_base + index as u32,
+                        kind: AgentMessageKind::ToolCall,
+                        role: AgentMessageRole::Assistant,
+                        content: None,
+                        arguments: Some(&normalize_arguments(&call.function.arguments)),
+                        tool_call_id: Some(tool_call_ids[index]),
+                        tool_name: Some(call.name()),
+                        now_ms: now_ms(),
+                    })?;
+                }
+                let tool_result_ordinal_base = tool_call_ordinal_base + tool_calls.len() as u32;
+
                 let mut results = Vec::with_capacity(tool_calls.len());
                 for (index, call) in tool_calls.iter().enumerate() {
                     let call_id = call
@@ -354,14 +532,20 @@ impl<'a, T: ChatTransport> AgentRunner<'a, T> {
                                 "tool.invalid_arguments",
                                 &error.to_string(),
                             )?;
-                            results.push(Message::tool_result(
-                                call_id,
-                                json!({
-                                    "error": "tool.invalid_arguments",
-                                    "message": error.to_string(),
-                                })
-                                .to_string(),
-                            ));
+                            let result_content = json!({
+                                "error": "tool.invalid_arguments",
+                                "message": error.to_string(),
+                            })
+                            .to_string();
+                            results.push(Message::tool_result(call_id, result_content.clone()));
+                            self.record_tool_result(
+                                &mut delta_sink,
+                                &delta_ctx,
+                                tool_result_ordinal_base + index as u32,
+                                tool_call_ids[index],
+                                &tool_name,
+                                &result_content,
+                            )?;
                             continue;
                         }
                     };
@@ -377,14 +561,20 @@ impl<'a, T: ChatTransport> AgentRunner<'a, T> {
                             "tool.not_allowed",
                             "tool is not in the agent allowlist",
                         )?;
-                        results.push(Message::tool_result(
-                            call_id,
-                            json!({
-                                "error": "tool.not_allowed",
-                                "message": format!("{tool_name} is not in the agent allowlist"),
-                            })
-                            .to_string(),
-                        ));
+                        let result_content = json!({
+                            "error": "tool.not_allowed",
+                            "message": format!("{tool_name} is not in the agent allowlist"),
+                        })
+                        .to_string();
+                        results.push(Message::tool_result(call_id, result_content.clone()));
+                        self.record_tool_result(
+                            &mut delta_sink,
+                            &delta_ctx,
+                            tool_result_ordinal_base + index as u32,
+                            tool_call_ids[index],
+                            &tool_name,
+                            &result_content,
+                        )?;
                         continue;
                     }
 
@@ -409,6 +599,7 @@ impl<'a, T: ChatTransport> AgentRunner<'a, T> {
                                     session_id: session,
                                     attempt_no: guard.attempt_no,
                                     lease_token: guard.lease_token.clone(),
+                                    tool_call_id: tool_call_ids[index],
                                     policy_version: "v1",
                                     tool_name: &tool_name,
                                     tool_version,
@@ -456,7 +647,7 @@ impl<'a, T: ChatTransport> AgentRunner<'a, T> {
                     };
                     let outcome = self.tools.dispatch(
                         &context,
-                        ToolCall::new(tool_name, arguments),
+                        ToolCall::new(tool_name.clone(), arguments),
                         &mut audit,
                         &mut *approvals,
                     );
@@ -473,24 +664,44 @@ impl<'a, T: ChatTransport> AgentRunner<'a, T> {
                     }
                     match outcome {
                         Ok(outcome) => {
-                            results.push(Message::tool_result(call_id, outcome.output.content));
+                            let result_content = outcome.output.content;
+                            results.push(Message::tool_result(call_id, result_content.clone()));
+                            self.record_tool_result(
+                                &mut delta_sink,
+                                &delta_ctx,
+                                tool_result_ordinal_base + index as u32,
+                                tool_call_ids[index],
+                                &tool_name,
+                                &result_content,
+                            )?;
                         }
                         Err(error) if error.code() == "tool.stale_execution" => {
                             return Err(AgentError::Store(hive_store::StoreError::StaleExecution));
                         }
                         Err(error) => {
-                            results.push(Message::tool_result(
-                                call_id,
-                                json!({
-                                    "error": error.code(),
-                                    "message": error.message(),
-                                })
-                                .to_string(),
-                            ));
+                            let result_content = json!({
+                                "error": error.code(),
+                                "message": error.message(),
+                            })
+                            .to_string();
+                            results.push(Message::tool_result(call_id, result_content.clone()));
+                            self.record_tool_result(
+                                &mut delta_sink,
+                                &delta_ctx,
+                                tool_result_ordinal_base + index as u32,
+                                tool_call_ids[index],
+                                &tool_name,
+                                &result_content,
+                            )?;
                         }
                     }
                 }
                 messages.extend(results);
+                if let Some(sink) = delta_sink.as_mut() {
+                    emit_delta_frame(sink, &delta_ctx, 0, AgentDeltaKind::Finish, |frame| {
+                        frame.finish_reason = finish_reason.clone();
+                    });
+                }
                 self.store.finish_turn(
                     turn.turn_id,
                     TurnState::Completed,
@@ -517,6 +728,23 @@ impl<'a, T: ChatTransport> AgentRunner<'a, T> {
                 return Err(AgentError::EmptyResponse);
             }
 
+            self.persist_agent_message(&NewAgentMessage {
+                mission_id,
+                turn_id: turn.turn_id,
+                ordinal: 0,
+                kind: AgentMessageKind::Text,
+                role: AgentMessageRole::Assistant,
+                content: Some(&output_text),
+                arguments: None,
+                tool_call_id: None,
+                tool_name: None,
+                now_ms: now_ms(),
+            })?;
+            if let Some(sink) = delta_sink.as_mut() {
+                emit_delta_frame(sink, &delta_ctx, 0, AgentDeltaKind::Finish, |frame| {
+                    frame.finish_reason = finish_reason.clone();
+                });
+            }
             self.store.finish_turn(
                 turn.turn_id,
                 TurnState::Completed,
@@ -842,6 +1070,58 @@ fn preview(text: &str) -> String {
     text.chars().take(PREVIEW_CHARS).collect()
 }
 
+struct DeltaContext {
+    mission_id: MissionId,
+    node: NodeId,
+    session: AgentSessionId,
+    turn_id: TurnId,
+    attempt_no: AttemptNo,
+    model: String,
+}
+
+/// Delta `index` for tool calls reserves 0 for assistant text.
+fn tool_call_index(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1)
+}
+
+fn normalize_arguments(arguments: &str) -> String {
+    if arguments.trim().is_empty() {
+        "{}".to_owned()
+    } else {
+        arguments.to_owned()
+    }
+}
+
+fn emit_delta_frame(
+    sink: &mut dyn FnMut(AgentDelta),
+    ctx: &DeltaContext,
+    index: u32,
+    kind: AgentDeltaKind,
+    set: impl FnOnce(&mut AgentDelta),
+) {
+    let mut delta = AgentDelta {
+        mission_id: ctx.mission_id,
+        node_id: ctx.node,
+        session_id: ctx.session,
+        turn_id: ctx.turn_id,
+        attempt_no: ctx.attempt_no,
+        index,
+        kind,
+        delta: None,
+        model: ctx.model.clone(),
+        created_at_ms: now_ms(),
+        tool_call_id: None,
+        tool_name: None,
+        arguments: None,
+        summary: None,
+        finish_reason: None,
+        code: None,
+        message: None,
+    };
+    set(&mut delta);
+    sink(delta);
+}
+
 fn build_handoff(
     mission_id: MissionId,
     run_id: RunId,
@@ -1141,6 +1421,120 @@ mod tests {
                 .expect("present")
                 .state,
             AgentSessionState::Completed
+        );
+    }
+
+    #[test]
+    fn runner_persists_agent_messages_without_duplicates() {
+        let mut f = fixture("persist");
+        std::fs::write(f.dir.path().join("note.txt"), b"hello hive").expect("note");
+        let transport = MockTransport::new(vec![
+            MockResponse::json(
+                200,
+                &tool_completion("fs.read", json!({"path": "note.txt"})),
+            ),
+            MockResponse::json(200, &completion("the final answer", None)),
+        ]);
+        let gateway = Gateway::new(transport);
+        let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
+        let token = CancellationToken::new();
+
+        let outcome = {
+            let mut runner = AgentRunner::new(&mut f.store, &dispatcher, &gateway);
+            runner
+                .run_node(f.session.session_id, f.node.node_id, &spec(), &token)
+                .expect("run")
+        };
+        assert!(matches!(outcome, AgentOutcome::Completed { turns: 2, .. }));
+
+        // The real runner path must have written the V7 `agent_messages` rows:
+        // turn 1 = tool_call + tool result, turn 2 = assistant text. Exactly
+        // three rows, no duplicates from re-entry.
+        let page = f
+            .store
+            .read_transcript(f.mission.mission_id, 0, 100)
+            .expect("transcript");
+        assert_eq!(page.turns.len(), 2);
+
+        let first_turn = &page.turns[0];
+        assert_eq!(first_turn.messages.len(), 2);
+        assert_eq!(first_turn.messages[0].kind, AgentMessageKind::ToolCall);
+        assert_eq!(first_turn.messages[0].role, AgentMessageRole::Assistant);
+        assert_eq!(first_turn.messages[1].kind, AgentMessageKind::Text);
+        assert_eq!(first_turn.messages[1].role, AgentMessageRole::Tool);
+        assert_eq!(
+            first_turn.messages[1].content.as_deref(),
+            Some("hello hive")
+        );
+
+        let final_turn = &page.turns[1];
+        assert_eq!(final_turn.messages.len(), 1);
+        assert_eq!(final_turn.messages[0].kind, AgentMessageKind::Text);
+        assert_eq!(final_turn.messages[0].role, AgentMessageRole::Assistant);
+        assert_eq!(
+            final_turn.messages[0].content.as_deref(),
+            Some("the final answer")
+        );
+    }
+
+    #[test]
+    fn delta_sink_emits_coarse_frames_without_extra_events() {
+        let mut f = fixture("delta");
+        let transport = MockTransport::new(vec![MockResponse::json(
+            200,
+            &completion(
+                "the answer",
+                Some(json!({"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8})),
+            ),
+        )]);
+        let gateway = Gateway::new(transport);
+        let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
+        let token = CancellationToken::new();
+        let mut deltas = Vec::new();
+
+        {
+            let mut runner = AgentRunner::new(&mut f.store, &dispatcher, &gateway)
+                .with_delta_sink(|delta| deltas.push(delta));
+            runner
+                .run_node(f.session.session_id, f.node.node_id, &spec(), &token)
+                .expect("run");
+        }
+
+        // Deltas are ephemeral: they must not add any persisted events or
+        // occupy `events.seq`. The event stream stays identical to the
+        // non-delta single-turn run.
+        assert_eq!(
+            kinds(&f.store, f.mission.mission_id),
+            vec![
+                EventKind::NodeStarted,
+                EventKind::NodeTurn,
+                EventKind::HandoffCreated,
+                EventKind::NodeSucceeded
+            ]
+        );
+
+        // A non-streaming transport only supports a coarse text delta plus a
+        // finish marker; it must never fabricate token-level frames.
+        assert!(
+            deltas.iter().any(|delta| delta.kind == AgentDeltaKind::Text
+                && delta.delta.as_deref() == Some("the answer")),
+            "{deltas:?}"
+        );
+        assert!(
+            deltas
+                .iter()
+                .any(|delta| delta.kind == AgentDeltaKind::Finish),
+            "{deltas:?}"
+        );
+        assert!(
+            !deltas
+                .iter()
+                .any(|delta| matches!(delta.kind, AgentDeltaKind::Text)
+                    && delta
+                        .delta
+                        .as_deref()
+                        .is_some_and(|text| text.len() < "the answer".len())),
+            "non-streaming transport must not fabricate token-level text deltas: {deltas:?}"
         );
     }
 
@@ -1638,6 +2032,7 @@ mod tests {
                     session_id: f.session.session_id,
                     attempt_no: AttemptNo::FIRST,
                     lease_token: lease.clone(),
+                    tool_call_id: ToolCallId::new(),
                     policy_version: "v1",
                     tool_name: "fs.write",
                     tool_version: 1,

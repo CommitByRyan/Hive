@@ -8,6 +8,7 @@
 //! The threaded executor is H05b.
 
 mod clock;
+mod delta;
 mod error;
 mod executor;
 mod lifecycle;
@@ -20,6 +21,7 @@ mod scheduler;
 mod threaded;
 
 pub use clock::{Clock, SystemClock, TestClock};
+pub use delta::{AgentDelta, AgentDeltaKind};
 pub use error::RuntimeError;
 pub use executor::{ExecOutcome, NodeExecutor};
 pub use lifecycle::{

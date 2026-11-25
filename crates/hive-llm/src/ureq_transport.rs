@@ -148,6 +148,10 @@ fn map_policy_error(error: PolicyError) -> ureq::Error {
 }
 
 impl ChatTransport for UreqTransport {
+    fn supports_streaming(&self) -> bool {
+        true
+    }
+
     fn send(&self, request: &ChatRequest) -> Result<HttpResponse, LlmError> {
         let response = self.post(request)?;
         let status = response.status().as_u16();

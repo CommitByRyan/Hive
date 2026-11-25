@@ -49,6 +49,7 @@ impl ApiError {
             hive_store::StoreError::ApprovalConflict(message) => {
                 Self::conflict("approval_conflict", message)
             }
+            hive_store::StoreError::Conflict(message) => Self::conflict("conflict", message),
             hive_store::StoreError::InvalidSchedule(message) => {
                 Self::bad_request("invalid_schedule", message)
             }

@@ -1,4 +1,5 @@
 use crate::accumulate::StreamAccumulator;
+use crate::delta::{stream_deltas, StreamDelta};
 use crate::error::LlmError;
 use crate::retry::{RetryDecision, RetryPolicy};
 use crate::transport::{collect_stream, ChatTransport};
@@ -56,6 +57,14 @@ impl<T: ChatTransport> Gateway<T> {
 
     pub fn collect_stream(&self, request: &ChatRequest) -> Result<StreamAccumulator, LlmError> {
         collect_stream(&self.transport, request)
+    }
+
+    pub fn stream_deltas(
+        &self,
+        request: &ChatRequest,
+        sink: &mut dyn FnMut(StreamDelta) -> Result<(), LlmError>,
+    ) -> Result<StreamAccumulator, LlmError> {
+        stream_deltas(self.transport(), request, sink)
     }
 }
 

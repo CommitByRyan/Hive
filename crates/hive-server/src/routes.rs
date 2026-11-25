@@ -16,7 +16,7 @@ use hive_store::{
 };
 use hive_types::{
     observe_mission, ApprovalId, ApprovalState, ArtifactId, EventId, EventInput, EventKind,
-    MissionId, NodeState, RoutineId,
+    MissionId, NodeId, NodeState, RoutineId,
 };
 
 use crate::error::ApiError;
@@ -687,6 +687,175 @@ pub async fn decide_approval(
     ))
 }
 
+pub async fn get_approval(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let approval_id = parse_approval_id(&id)?;
+    let (approval, arguments) = {
+        let store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        let approval = store
+            .get_approval(approval_id)
+            .map_err(ApiError::store)?
+            .ok_or_else(|| ApiError::not_found("not_found", format!("approval {approval_id}")))?;
+        let arguments = store
+            .find_agent_message_arguments(approval.tool_call_id)
+            .map_err(ApiError::store)?;
+        (approval, arguments)
+    };
+    let mut value = approval_json(&approval)?;
+    value["arguments"] = arguments
+        .as_deref()
+        .map(mask_secrets)
+        .map(|redacted| serde_json::from_str::<Value>(&redacted).unwrap_or(Value::String(redacted)))
+        .unwrap_or(Value::Null);
+    value["arguments_preview"] = json!(redact_tool_text(&approval.arguments_preview));
+    value["diff"] = Value::Null;
+    Ok(json_response(StatusCode::OK, value))
+}
+
+pub async fn pause_mission(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let mission_id = parse_mission_id(&id)?;
+    let (mission, envelope) = {
+        let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        let event = mission_event(mission_id, EventKind::MissionPaused, json!({}));
+        store
+            .pause_mission_and_emit(mission_id, &event, hive_store::now_ms())
+            .map_err(ApiError::store)?
+    };
+    state.broadcast(&envelope);
+    let observation = observe_mission(mission.state, false, false);
+    let mut mission_value = mission_json(&mission, observation, Some(envelope.seq), 0)?;
+    mission_value["last_seq"] = json!(envelope.seq);
+    Ok(json_response(
+        StatusCode::OK,
+        json!({ "mission": mission_value, "last_seq": envelope.seq }),
+    ))
+}
+
+pub async fn resume_mission(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let mission_id = parse_mission_id(&id)?;
+    let (mission, envelope) = {
+        let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        let event = mission_event(mission_id, EventKind::MissionResumed, json!({}));
+        store
+            .resume_mission_and_emit(mission_id, &event, hive_store::now_ms())
+            .map_err(ApiError::store)?
+    };
+    state.broadcast(&envelope);
+    let observation = observe_mission(mission.state, false, false);
+    let mut mission_value = mission_json(&mission, observation, Some(envelope.seq), 0)?;
+    mission_value["last_seq"] = json!(envelope.seq);
+    Ok(json_response(
+        StatusCode::OK,
+        json!({ "mission": mission_value, "last_seq": envelope.seq }),
+    ))
+}
+
+pub async fn cancel_mission(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let mission_id = parse_mission_id(&id)?;
+    let (mission, envelopes) = {
+        let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        let event = mission_event(
+            mission_id,
+            EventKind::MissionCancelled,
+            json!({ "reason": "user_cancelled" }),
+        );
+        store
+            .cancel_mission_cascade_and_emit(mission_id, &event, hive_store::now_ms())
+            .map_err(ApiError::store)?
+    };
+    for envelope in &envelopes {
+        state.broadcast(envelope);
+    }
+    let last_seq = envelopes.last().map(|envelope| envelope.seq);
+    let observation = observe_mission(mission.state, false, false);
+    let mut mission_value = mission_json(&mission, observation, last_seq, 0)?;
+    mission_value["last_seq"] = json!(last_seq);
+    Ok(json_response(
+        StatusCode::OK,
+        json!({ "mission": mission_value, "last_seq": last_seq }),
+    ))
+}
+
+pub async fn retry_node(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let node_id = parse_node_id(&id)?;
+    let (node, envelope) = {
+        let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        store
+            .retry_needs_recovery_and_emit(node_id, hive_store::now_ms())
+            .map_err(ApiError::store)?
+    };
+    state.broadcast(&envelope);
+    Ok(json_response(
+        StatusCode::OK,
+        json!({ "node": node_json(&node), "last_seq": envelope.seq }),
+    ))
+}
+
+pub async fn abort_node(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let node_id = parse_node_id(&id)?;
+    let node = {
+        let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        store
+            .abort_node(node_id, hive_store::now_ms())
+            .map_err(ApiError::store)?
+    };
+    let last_seq = {
+        let store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        store.latest_seq().map_err(ApiError::store)?
+    };
+    Ok(json_response(
+        StatusCode::OK,
+        json!({ "node": node_json(&node), "last_seq": last_seq }),
+    ))
+}
+
+pub async fn stream(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let mission_id = parse_mission_id(&id)?;
+    {
+        let store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        if store
+            .get_mission(mission_id)
+            .map_err(ApiError::store)?
+            .is_none()
+        {
+            return Err(ApiError::not_found(
+                "mission_not_found",
+                format!("mission {mission_id}"),
+            ));
+        }
+    }
+    let rx = state.delta_tx.subscribe();
+    let body_stream = crate::sse::delta_stream(rx, mission_id);
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("x-content-type-options", "nosniff")
+        .body(Body::from_stream(body_stream))
+        .expect("valid sse response");
+    Ok(response)
+}
+
 pub async fn get_artifact(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1071,6 +1240,11 @@ fn parse_mission_id(value: &str) -> Result<MissionId, ApiError> {
         .map_err(|_| ApiError::bad_request("invalid_id", format!("invalid mission id `{value}`")))
 }
 
+fn parse_node_id(value: &str) -> Result<NodeId, ApiError> {
+    NodeId::parse(value)
+        .map_err(|_| ApiError::bad_request("invalid_id", format!("invalid node id `{value}`")))
+}
+
 fn parse_approval_id(value: &str) -> Result<ApprovalId, ApiError> {
     ApprovalId::parse(value)
         .map_err(|_| ApiError::bad_request("invalid_id", format!("invalid approval id `{value}`")))
@@ -1084,6 +1258,20 @@ fn parse_artifact_id(value: &str) -> Result<ArtifactId, ApiError> {
 fn parse_routine_id(value: &str) -> Result<RoutineId, ApiError> {
     RoutineId::parse(value)
         .map_err(|_| ApiError::bad_request("invalid_id", format!("invalid routine id `{value}`")))
+}
+
+fn mission_event(mission_id: MissionId, kind: EventKind, payload: Value) -> EventInput {
+    EventInput {
+        event_id: EventId::new(),
+        kind,
+        mission_id,
+        run_id: None,
+        node_id: None,
+        session_id: None,
+        attempt_no: None,
+        trace_id: None,
+        payload,
+    }
 }
 
 fn parse_cursor(value: &str) -> Result<u64, ApiError> {

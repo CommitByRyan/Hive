@@ -43,6 +43,7 @@ pub struct ApprovalRequest<'a> {
     pub session_id: AgentSessionId,
     pub attempt_no: AttemptNo,
     pub lease_token: LeaseToken,
+    pub tool_call_id: ToolCallId,
     pub policy_version: &'a str,
     pub tool_name: &'a str,
     pub tool_version: u32,
@@ -72,7 +73,7 @@ impl<'a> StoreApprovalGate<'a> {
         guard: &LeaseGuard,
         now_ms: i64,
     ) -> Result<(NodeRecord, ApprovalRecord), AgentError> {
-        let tool_call_id = ToolCallId::new();
+        let tool_call_id = request.tool_call_id;
         let mission = request.mission_id.to_string();
         let run = request.run_id.map(|id| id.to_string());
         let node = request.node_id.to_string();
