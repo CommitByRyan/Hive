@@ -2,6 +2,7 @@
 
 > 回答三个问题：拆成几个包、分几个对话、每个对话用什么模型。
 > 本文件由 H00-D 维护；所有桌面实现对话开工前先读 `docs/desktop/WHITEBOARD.md` 与本文件。
+> 模型变更（2026-11-25）：未来新派发不再使用 `auto/deepseek-v4-pro`，深水区统一用 `qoder-cn/hmodel`（HungerG）max；历史对话的实际模型以白板记录为准，不追改。
 
 ## 1. 为什么拆对话
 
@@ -50,20 +51,28 @@
 - 验收：Tauri WebView origin 放行且其余 origin 仍 403；Bearer 校验与无 token 兼容；`HIVE_PORT=0` 返回实际端口且 ready 行格式正确、日志不混入 stdout；ctrl-c 可优雅退出；真实 fmt/clippy/test/verify 通过。
 - 模型：`auto/deepseek-v4.1-flash` high。
 
-### B05D Server 运行时设计（W2，只写文档）
+### B05D Server 运行时设计（W2，已收口）
 
 - 背景：`POST /api/missions` 只创建 Mission/事件，不驱动 executor；没有 goal→Plan 规划器；`ThreadedExecutor::run` 未接到 server；B02 的 `agent.delta` 端点没有生产者。
 - 输出：仅新增 `docs/design/B05-server-runtime.md`，≤350 行，中文、结论先行。
 - 必须回答：goal→Plan 的 JSON 协议、校验与降级（`plan.degraded`）；Plan/NodeSpec/AgentSpec/角色 DAG 映射；planner 放新 crate 还是 `hive-runtime`/`hive-server`；server 执行循环与 `spawn_blocking`/独立 Store 连接/WAL/SQLite 单写者；pause/resume/cancel/retry 与 scheduler 交互；重启恢复；`with_delta_sink`→`AppState::publish_delta` 与 `agent_messages` 写入；`POST /api/missions` 是否自动启动与 plan 预览/查询；预算/审批/并发上限/安全边界。
 - 禁止：写业务代码、跑 cargo、改 schema/迁移/PROTOCOL/F00 契约、改 `docs/desktop/WHITEBOARD.md`、push、归档。
 - 验收：给出真实 goal→planner→DAG→executor→transcript/delta 端到端验收矩阵；planner 降级、pause/cancel、重启恢复、并发/无重复事件、失败注入；3–5 个实现 checkpoint、文件所有权、模型建议、风险与 ADR 候选（明确哪些需 H00 裁决）。
-- 模型：`auto/deepseek-v4-pro` xhigh；独立 worktree，基线 `378dce8`。
+- 模型：设计已由 `auto/deepseek-v4-pro` xhigh 生成并收口；后续续写/复核用 `qoder-cn/hmodel` max。独立 worktree，基线 `378dce8`。
 
-### B05 Server 执行运行时（W2，等 B05D 设计获批）
+### B06 模型策略与真实目录（W2 前置，B05 前必须完成）
 
-- 输出：`hive-server` 驱动 executor/runner、`delta_tx` 生产者接线；必要时 `hive-runtime` 调整。
-- 依赖：B03 已合并（共享 `hive-server`）；B05D 设计经 H00 审核；B05 与 B04 串行。
-- 模型：`auto/deepseek-v4-pro` xhigh。
+- 输出：`hive-server` 启动时加载真实 Magpie `/v1/models`；`ChatRequest.reasoning_effort`、`AgentSpec.reasoning_effort`、`NodeSpec.reasoning_effort` 贯通；按 `ModelCatalog::supports_reasoning_level` 校验；HungerG 只允许 `low/high/max`。
+- 范围：`hive-llm`、`hive-agent`、`hive-runtime`、`hive-server` 的目录/策略/请求装配；不改 schema、迁移、`docs/PROTOCOL.md`。F07 的本地持久化仍归前端。
+- 禁止：把 `ModelCatalog::new()` 空目录当成 ready；给不支持 xhigh 的模型写 xhigh；用硬编码目录替代运行时目录。
+- 验收：真实 Magpie 启动后 `/api/models` 返回非空目录且包含 `qoder-cn/hmodel`；`/ready` 只在目录真实可用时为 ready；effort 在 ChatRequest 中可观测且非法强度被拒绝；无 token/网络失败 fail-closed；`scripts/verify.ps1` 通过。
+- 模型：`qoder-cn/hmodel` max；独立 worktree。
+
+### B05 Server 执行运行时（W2，等 B06 合并）
+
+- 输出：`hive-server` 驱动 executor/runner、`delta_tx` 生产者接线、`hive-planner`；必要时 `hive-runtime` 调整；`hive-store` 仅追加 Mission 生命周期/预算方法。
+- 依赖：B03 已合并；B05D 已收口（ADR 0010）；B06 已合并；B05 与 B04 串行。
+- 模型：`qoder-cn/hmodel` max。
 
 ### B04 Review 后端（W3，等 B03+B05 合并）
 
@@ -71,7 +80,7 @@
 - 范围：`hive-workspace` 读侧 + `hive-server` 路由（`/api/worktrees`、`/api/diff`、`/api/merge` 等）。
 - 禁止：写前端；与 B02/B03/B05 抢 `lib.rs`/`routes.rs`/`state.rs`。
 - 验收：worktree 列表/状态可查；diff 可出；merge preview/apply 与 `hive-workspace` 语义一致；approval 带 diff 上下文。
-- 模型：`auto/deepseek-v4-pro` xhigh。
+- 模型：`qoder-cn/hmodel` max。
 
 ### F01 Tauri 壳（W1）
 
@@ -113,7 +122,7 @@
 
 ### F07 模型/设置（W5）
 
-- 输出：`desktop/src/views/settings/`。
+- 输出：`desktop/src/views/settings/`，依赖 B06 的真实模型目录与强度能力。
 - 验收：模型目录展示 + 路由/强度选择落库。
 - 模型：`auto/glm-5.3` max。
 
@@ -133,7 +142,7 @@
 
 | 模型 | 强项 | 适合 | 不适合 |
 |---|---|---|---|
-| `auto/deepseek-v4-pro` | 长链推理、状态机、并发 | 契约、schema、SSE、控制面 | 大量机械样板 |
+| `qoder-cn/hmodel`（HungerG） | 长链推理、状态机、并发；1M context；价格 0 | 契约、schema、SSE、控制面、B05/B04 深水区 | 大量机械样板；只支持 low/high/max |
 | `auto/deepseek-v4.1-flash` | 工具调用稳、改动快 | 数据层、打包、脚手架 | 深水区并发 |
 | `auto/glm-5.3` | 长文组织、UI | 视图、设计系统 | 并发证明 |
 | `auto/kimi-k3.1-pro` | 长上下文、独立判断 | 只读审计 | 长跑实现 |
@@ -144,6 +153,7 @@
 1. 只在阶段边界换模型，不在同一轮实现中途换。
 2. 工具调用连续失败两次 → 换模型重试一次；仍失败 → H00-D 接管拆小。
 3. 审计对话与被审对话不能是同一模型实例。
+4. `qoder-cn/hmodel` 只有 `low/high/max`；禁止写 `xhigh` 或沿用 V4 Pro 的强度档。
 
 ## 4. 创建对话的 prompt 模板
 
@@ -166,7 +176,7 @@
 
 - 并行前提：稳定基线 commit + 独立 worktree。
 - 每轮最多 3 个写对话，且 crate 不重叠、迁移目录不重叠、协议文件不重叠。
-- `hive-server` 后端路由类工作默认串行（B01→B02→B03→B05→B04）。
+- `hive-server` 后端路由类工作默认串行（B01→B02→B03→B06→B05→B04）。
 - 集成由 H00-D 做：按依赖顺序合并，合并后重跑 `scripts/verify.ps1`。
 
 ## 7. 失败模式与处置

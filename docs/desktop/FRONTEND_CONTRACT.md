@@ -4,7 +4,7 @@
 > 所有者：F00；由 H00-D 收口
 > 基线：main `35d2ade`（本文件之上的工作区为只读事实来源）
 > 读者：F01–F08、B01–B04、A01
-> 包-模型路由（H00 裁决，以 ORCHESTRATION.md 为准）：B02/B04 = `auto/deepseek-v4-pro` xhigh，F01 = `auto/glm-5.3` high。
+> 包-模型路由（H00 裁决，以 ORCHESTRATION.md 为准）：B02 实际使用 `auto/deepseek-v4-pro` xhigh（历史）；自 2026-11-25 起 B04/B05 = `qoder-cn/hmodel` max；F01 = `auto/glm-5.3` high。
 > 本文件是**接口契约**，不是实现说明。它只声明“桌面端与后端之间、前端各视图之间必须遵守的形状与语义”；不修改 schema / 迁移 / 协议 / 业务代码。
 
 ## 0. 范围与事实来源
@@ -330,8 +330,10 @@ Review 模式只读优先；merge 是副作用写操作，必须经过统一 `po
 
 ### 6.1 分组与展示
 
-- `auto/*` 组（路由组，9 个，白板既定）：`auto/hy4flash-free`、`auto/deepseek-v4.1-flash`、`auto/glm-5.3`、`auto/glm-5.3-flash`、`auto/minimax-m3.1-flash`、`auto/kimi-k3.1-pro`、`auto/deepseek-v4-pro`、`auto/mimo-v2.6-pro`、`auto/gemini-3.8-flash`。
+- `auto/*` 组（路由组，9 个，2026-11-25 目录快照）：`auto/hy4flash-free`、`auto/deepseek-v4.1-flash`、`auto/glm-5.3`、`auto/glm-5.3-flash`、`auto/minimax-m3.1-flash`、`auto/kimi-k3.1-pro`、`auto/deepseek-v4-pro`、`auto/mimo-v2.6-pro`、`auto/gemini-3.8-flash`。
 - 固定路由备选（按 `id` 前缀分组展示，非路由组）：`workbuddy/*`、`workbuddy-ai/*`、`qoder-cn/*`。
+- 2026-11-25 Magpie 新增 `qoder-cn/hmodel`（HungerG，1M context，tools=true，强度仅 `low/high/max`，pricing 0）；深水区默认由项目编排选择，不要求 UI 写死。
+- 上述清单只是目录快照，不是白名单；F07 必须按 `GET /api/models` 实际返回渲染，禁止把 `auto/*` 9 个模型硬编码成完整目录。
 - 展示字段取 `GET /api/models` 的 `id/display_name/owned_by/tool_call/reasoning/context_length/max_output_tokens`；`reasoning` 为 `false` 的模型隐藏强度选择器。
 
 ### 6.2 强度（reasoning effort）选择
