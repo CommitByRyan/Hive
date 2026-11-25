@@ -8,6 +8,8 @@ use axum::Router;
 use hive_llm::{ModelCatalog, ModelEntry};
 use hive_server::{build_router, AppState};
 use hive_store::Store;
+use hive_types::NodeId;
+use hive_workspace::WorktreeManager;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -1577,4 +1579,401 @@ async fn stream_endpoint_requires_mission_and_returns_sse() {
         .unwrap()
         .to_owned();
     assert_eq!(content_type, "text/event-stream; charset=utf-8");
+}
+
+fn git(repo: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .expect("git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn init_repo(dir: &Path) {
+    git(dir, &["init", "-q"]);
+    git(dir, &["config", "user.email", "test@example.com"]);
+    git(dir, &["config", "user.name", "Test"]);
+    std::fs::write(dir.join("README.md"), b"base\n").expect("write");
+    std::fs::write(dir.join(".gitignore"), b"/.hive/\n").expect("gitignore");
+    git(dir, &["add", "README.md", ".gitignore"]);
+    git(dir, &["commit", "-q", "-m", "init"]);
+}
+
+fn head_sha(repo: &Path) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .expect("git");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn worktree_app(root: &Path) -> Router {
+    let store = Store::open_in_memory().expect("store");
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    )
+    .with_workspace_root(root.to_path_buf());
+    build_router(state)
+}
+
+fn worktree_app_with_node(root: &Path, node_id: NodeId) -> Router {
+    let mut store = Store::open_in_memory().expect("store");
+    let mission = store.create_mission("m", "g", 0).expect("mission");
+    let run = store.create_run(mission.mission_id, 0).expect("run");
+    store
+        .add_node_with_id(node_id, mission.mission_id, run.run_id, 3, 0)
+        .expect("node");
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    )
+    .with_workspace_root(root.to_path_buf());
+    build_router(state)
+}
+
+fn url_encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn worktrees_list_reports_registered_worktree() {
+    let dir = TempDir::new("worktree-list");
+    init_repo(dir.path());
+    let manager = WorktreeManager::new(dir.path().to_path_buf());
+    let node = NodeId::new();
+    let handle = manager.create(node, "HEAD").expect("create");
+    let app = worktree_app(dir.path());
+
+    let response = app.oneshot(get("/api/worktrees")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    let items = body["worktrees"].as_array().expect("array");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], node.prefixed());
+    assert_eq!(
+        items[0]["path"].as_str().unwrap().replace('\\', "/"),
+        handle.path.display().to_string().replace('\\', "/")
+    );
+    assert_eq!(items[0]["branch"], handle.branch);
+    assert_eq!(items[0]["status"], "clean");
+    assert_eq!(items[0]["dirty"], false);
+    assert_eq!(items[0]["base_revision"], head_sha(dir.path()));
+}
+
+#[tokio::test]
+async fn worktree_status_reports_git_status_summary() {
+    let dir = TempDir::new("worktree-status");
+    init_repo(dir.path());
+    let manager = WorktreeManager::new(dir.path().to_path_buf());
+    let node = NodeId::new();
+    let handle = manager.create(node, "HEAD").expect("create");
+    std::fs::write(handle.path.join("README.md"), b"modified\n").expect("modify");
+    std::fs::write(handle.path.join("staged.txt"), b"staged").expect("staged");
+    git(&handle.path, &["add", "staged.txt"]);
+    std::fs::write(handle.path.join("untracked.txt"), b"untracked").expect("untracked");
+    let app = worktree_app(dir.path());
+
+    let response = app
+        .oneshot(get(&format!("/api/worktrees/{}/status", node.prefixed())))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["branch"], handle.branch);
+    assert_eq!(body["unstaged"], json!(["README.md"]));
+    assert_eq!(body["staged"], json!(["staged.txt"]));
+    assert_eq!(body["untracked"], json!(["untracked.txt"]));
+}
+
+#[tokio::test]
+async fn worktree_diff_reports_patch_and_rejects_escapes() {
+    let dir = TempDir::new("worktree-diff");
+    init_repo(dir.path());
+    let manager = WorktreeManager::new(dir.path().to_path_buf());
+    let node = NodeId::new();
+    let handle = manager.create(node, "HEAD").expect("create");
+    std::fs::write(handle.path.join("README.md"), b"base\nhive\n").expect("modify");
+    git(&handle.path, &["add", "README.md"]);
+    git(&handle.path, &["commit", "-q", "-m", "add hive"]);
+    let app = worktree_app(dir.path());
+
+    let response = app
+        .clone()
+        .oneshot(get(&format!("/api/worktrees/{}/diff", node.prefixed())))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert!(body["patch"].as_str().unwrap().contains("+hive"));
+    assert_eq!(body["stats"]["additions"], 1);
+    assert_eq!(body["stats"]["deletions"], 0);
+
+    let response = app
+        .clone()
+        .oneshot(get(&format!(
+            "/api/worktrees/{}/diff?path=../outside",
+            node.prefixed()
+        )))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "path_out_of_scope"
+    );
+
+    let target = dir.path().join("evil.txt");
+    let injected = format!("--output={}", target.display());
+    let response = app
+        .clone()
+        .oneshot(get(&format!(
+            "/api/worktrees/{}/diff?base={}",
+            node.prefixed(),
+            url_encode(&injected)
+        )))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(response).await["error"]["code"], "invalid_base");
+    assert!(!target.exists(), "option injection must not write a file");
+
+    let response = app
+        .clone()
+        .oneshot(get(&format!(
+            "/api/worktrees/{}/diff?base=not-a-revision",
+            node.prefixed()
+        )))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_body(response).await["error"]["code"], "invalid_base");
+}
+
+#[tokio::test]
+async fn worktree_diff_truncates_large_patches() {
+    let dir = TempDir::new("worktree-truncate");
+    init_repo(dir.path());
+    let manager = WorktreeManager::new(dir.path().to_path_buf());
+    let node = NodeId::new();
+    let handle = manager.create(node, "HEAD").expect("create");
+    std::fs::write(handle.path.join("big.txt"), "x".repeat(100 * 1024)).expect("write");
+    git(&handle.path, &["add", "big.txt"]);
+    git(&handle.path, &["commit", "-q", "-m", "big"]);
+    let app = worktree_app(dir.path());
+
+    let response = app
+        .oneshot(get(&format!("/api/worktrees/{}/diff", node.prefixed())))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["truncated"], true);
+    assert!(body["patch"].as_str().unwrap().len() <= 64 * 1024);
+    assert_eq!(body["stats"]["additions"], 1);
+}
+
+#[tokio::test]
+async fn merge_creates_approval_does_not_write_and_injects_diff() {
+    let dir = TempDir::new("worktree-merge");
+    init_repo(dir.path());
+    let manager = WorktreeManager::new(dir.path().to_path_buf());
+    let node = NodeId::new();
+    let handle = manager.create(node, "HEAD").expect("create");
+    std::fs::write(handle.path.join("feature.txt"), b"feature\n").expect("write");
+    git(&handle.path, &["add", "feature.txt"]);
+    git(&handle.path, &["commit", "-q", "-m", "feature"]);
+    let base_head = head_sha(dir.path());
+    let app = worktree_app_with_node(dir.path(), node);
+
+    let uri = format!("/api/worktrees/{}/merge", node.prefixed());
+    let response = app
+        .clone()
+        .oneshot(post_json(&uri, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = json_body(response).await;
+    assert_eq!(body["approval"]["tool_name"], "git.merge");
+    assert_eq!(body["approval"]["state"], "pending");
+    let approval_id = body["approval"]["id"].as_str().unwrap().to_owned();
+
+    assert_eq!(head_sha(dir.path()), base_head);
+    assert!(!dir.path().join("feature.txt").exists());
+
+    let response = app
+        .clone()
+        .oneshot(get(&format!("/api/approvals/{approval_id}")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert!(body["diff"]["patch"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("+feature"));
+    assert_eq!(body["diff"]["stats"]["additions"], 1);
+
+    let response = app
+        .clone()
+        .oneshot(post_json(&uri, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "merge_already_pending"
+    );
+}
+
+#[tokio::test]
+async fn approval_diff_is_null_for_non_diffable_and_synthetic_for_fs_write() {
+    use hive_store::ApprovalInput;
+    use hive_types::{AttemptNo, LeaseToken, ToolCallId};
+
+    let dir = TempDir::new("approval-diff");
+    init_repo(dir.path());
+    let mut store = Store::open_in_memory().expect("store");
+    let mission = store.create_mission("m", "g", 0).expect("mission");
+    let run = store.create_run(mission.mission_id, 0).expect("run");
+    let node = store
+        .add_node(mission.mission_id, run.run_id, 3, 0)
+        .expect("node");
+    let write = store
+        .create_approval(&ApprovalInput {
+            mission_id: mission.mission_id,
+            run_id: Some(run.run_id),
+            node_id: node.node_id,
+            session_id: None,
+            tool_call_id: ToolCallId::new(),
+            tool_name: "fs.write".to_owned(),
+            tool_version: 1,
+            request_hash: "hash-write".to_owned(),
+            arguments_preview: json!({"path": "out.txt", "content": "hello\nhive\n"}).to_string(),
+            policy_version: "v1".to_owned(),
+            attempt_no: AttemptNo::FIRST,
+            lease_token: LeaseToken::generate(),
+            expires_at_ms: hive_store::now_ms() + 60_000,
+        })
+        .expect("write approval");
+    let shell = store
+        .create_approval(&ApprovalInput {
+            mission_id: mission.mission_id,
+            run_id: Some(run.run_id),
+            node_id: node.node_id,
+            session_id: None,
+            tool_call_id: ToolCallId::new(),
+            tool_name: "shell.run".to_owned(),
+            tool_version: 1,
+            request_hash: "hash-shell".to_owned(),
+            arguments_preview: json!({"program": "cmd.exe"}).to_string(),
+            policy_version: "v1".to_owned(),
+            attempt_no: AttemptNo::FIRST,
+            lease_token: LeaseToken::generate(),
+            expires_at_ms: hive_store::now_ms() + 60_000,
+        })
+        .expect("shell approval");
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    )
+    .with_workspace_root(dir.path().to_path_buf());
+    let app = build_router(state);
+
+    let response = app
+        .clone()
+        .oneshot(get(&format!("/api/approvals/{}", write.approval_id)))
+        .await
+        .unwrap();
+    let body = json_body(response).await;
+    assert_eq!(body["diff"]["path"], "out.txt");
+    assert_eq!(body["diff"]["stats"]["additions"], 2);
+    assert!(body["diff"]["patch"].as_str().unwrap().contains("+hive"));
+
+    let response = app
+        .clone()
+        .oneshot(get(&format!("/api/approvals/{}", shell.approval_id)))
+        .await
+        .unwrap();
+    assert_eq!(json_body(response).await["diff"], Value::Null);
+}
+
+#[tokio::test]
+async fn non_node_worktree_is_listable_statusable_and_merge_returns_404() {
+    let dir = TempDir::new("worktree-orphan");
+    init_repo(dir.path());
+    let worktrees = dir.path().join(".hive").join("worktrees");
+    let wt_path = worktrees.join("orphan");
+    std::fs::create_dir_all(&worktrees).expect("worktrees dir");
+    git(
+        dir.path(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feature/orphan",
+            wt_path.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let app = worktree_app(dir.path());
+
+    let response = app.clone().oneshot(get("/api/worktrees")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    let id = body["worktrees"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(id, "orphan");
+
+    let response = app
+        .clone()
+        .oneshot(get(&format!("/api/worktrees/{id}/status")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["branch"], "feature/orphan");
+
+    let response = app
+        .clone()
+        .oneshot(get(&format!("/api/worktrees/{id}/diff")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = app
+        .clone()
+        .oneshot(post_json(&format!("/api/worktrees/{id}/merge"), json!({})))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "worktree_not_owned"
+    );
 }

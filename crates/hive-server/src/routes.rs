@@ -19,7 +19,7 @@ use hive_types::{
     observe_mission, ApprovalId, ApprovalState, ArtifactId, EventId, EventInput, EventKind,
     LeaseToken, MissionId, NodeId, NodeState, RoutineId, ToolCallId,
 };
-use hive_workspace::{WorktreeManager, WorkspaceError};
+use hive_workspace::{WorkspaceError, WorktreeManager};
 
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -728,10 +728,7 @@ pub async fn list_worktrees(State(state): State<AppState>) -> Result<Response, A
             "dirty": status.dirty,
         }));
     }
-    Ok(json_response(
-        StatusCode::OK,
-        json!({ "worktrees": items }),
-    ))
+    Ok(json_response(StatusCode::OK, json!({ "worktrees": items })))
 }
 
 pub async fn worktree_status(
@@ -849,7 +846,10 @@ pub async fn merge_worktree(
             arguments_preview,
             policy_version: "review/v1".to_owned(),
             attempt_no: node.attempt_no,
-            lease_token: node.lease_token.clone().unwrap_or_else(LeaseToken::generate),
+            lease_token: node
+                .lease_token
+                .clone()
+                .unwrap_or_else(LeaseToken::generate),
             expires_at_ms: now + 600_000,
         };
         store.create_approval(&input).map_err(ApiError::store)?
@@ -1460,10 +1460,11 @@ fn find_worktree(
 ) -> Result<(WorktreeManager, hive_workspace::WorktreeHandle), ApiError> {
     let root = workspace_root(state)?.to_path_buf();
     let manager = WorktreeManager::new(root);
-    let node_id = parse_node_id(id)?;
     let handle = manager
-        .find(node_id)
+        .list()
         .map_err(workspace_error)?
+        .into_iter()
+        .find(|handle| manager.worktree_id(handle) == id)
         .ok_or_else(|| ApiError::not_found("worktree_not_found", format!("worktree {id}")))?;
     Ok((manager, handle))
 }
@@ -1478,9 +1479,7 @@ fn workspace_error(error: WorkspaceError) -> ApiError {
             "path_out_of_scope",
             format!("refusing to treat `{path}` as a worktree"),
         ),
-        WorkspaceError::Git { message } => {
-            ApiError::bad_request("worktree_git_error", message)
-        }
+        WorkspaceError::Git { message } => ApiError::bad_request("worktree_git_error", message),
         WorkspaceError::InvalidBase(value) => ApiError::bad_request(
             "invalid_base",
             format!("cannot resolve base revision `{value}`"),
@@ -1494,7 +1493,10 @@ fn truncate_diff_patch(patch: &str) -> (String, bool) {
     if patch.len() <= DIFF_PATCH_LIMIT {
         return (patch.to_owned(), false);
     }
-    let end = patch.floor_char_boundary(DIFF_PATCH_LIMIT);
+    let mut end = DIFF_PATCH_LIMIT;
+    while !patch.is_char_boundary(end) {
+        end -= 1;
+    }
     (patch[..end].to_owned(), true)
 }
 
@@ -1586,14 +1588,8 @@ fn fs_write_diff(root: &FsPath, arguments: Option<&Value>) -> Value {
     let old_lines = split_lines(&old);
     let new_lines = split_lines(content);
     let ops = lcs_ops(&old_lines, &new_lines);
-    let additions = ops
-        .iter()
-        .filter(|op| **op == DiffOp::Insert)
-        .count();
-    let deletions = ops
-        .iter()
-        .filter(|op| **op == DiffOp::Delete)
-        .count();
+    let additions = ops.iter().filter(|op| **op == DiffOp::Insert).count();
+    let deletions = ops.iter().filter(|op| **op == DiffOp::Delete).count();
     let patch = build_unified_patch(path, &old_lines, &new_lines, &ops);
     json!({
         "path": path,

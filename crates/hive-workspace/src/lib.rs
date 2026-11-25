@@ -195,7 +195,9 @@ impl WorktreeManager {
                 message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
             });
         }
-        Ok(parse_status_summary(&String::from_utf8_lossy(&output.stdout)))
+        Ok(parse_status_summary(&String::from_utf8_lossy(
+            &output.stdout,
+        )))
     }
 
     /// Unified diff of a worktree against `base`. When `path` is present it is
@@ -474,10 +476,12 @@ fn resolve_subpath(root: &Path, subpath: &Path) -> Result<PathBuf, WorkspaceErro
     let mut ancestor = joined.clone();
     let mut missing: Vec<std::ffi::OsString> = Vec::new();
     while !ancestor.exists() {
-        let name = ancestor.file_name().ok_or_else(|| WorkspaceError::Io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "subpath has no existing ancestor",
-        )))?;
+        let name = ancestor.file_name().ok_or_else(|| {
+            WorkspaceError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "subpath has no existing ancestor",
+            ))
+        })?;
         missing.push(name.to_os_string());
         let Some(parent) = ancestor.parent() else {
             return Err(WorkspaceError::Io(std::io::Error::new(
@@ -663,7 +667,11 @@ fn parse_branch_header(rest: &str) -> (String, usize, usize) {
     (branch, ahead, behind)
 }
 
-fn git_diff_text(worktree: &Path, base: &str, path: Option<&Path>) -> Result<String, WorkspaceError> {
+fn git_diff_text(
+    worktree: &Path,
+    base: &str,
+    path: Option<&Path>,
+) -> Result<String, WorkspaceError> {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -684,7 +692,11 @@ fn git_diff_text(worktree: &Path, base: &str, path: Option<&Path>) -> Result<Str
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn git_numstat(worktree: &Path, base: &str, path: Option<&Path>) -> Result<(usize, usize), WorkspaceError> {
+fn git_numstat(
+    worktree: &Path,
+    base: &str,
+    path: Option<&Path>,
+) -> Result<(usize, usize), WorkspaceError> {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -800,11 +812,12 @@ fn parse_worktree_list(
         };
         let branch = branch.take().unwrap_or_default();
         if path.starts_with(base_dir) {
-            let node_id = branch
-                .strip_prefix("refs/heads/hive/")
+            let short_branch = branch.strip_prefix("refs/heads/").unwrap_or(&branch);
+            let node_id = short_branch
+                .strip_prefix("hive/")
                 .and_then(|slug| NodeId::parse(slug).ok());
             handles.push(WorktreeHandle {
-                branch,
+                branch: short_branch.to_owned(),
                 path,
                 node_id,
             });
@@ -1223,13 +1236,22 @@ mod tests {
         #[cfg(windows)]
         {
             let root = std::path::Path::new(r"C:\Repo\Worktree");
-            assert!(is_within(root, &std::path::PathBuf::from(r"c:\repo\worktree\src\a.rs")));
-            assert!(!is_within(root, &std::path::PathBuf::from(r"C:\Repo\Other\a.rs")));
+            assert!(is_within(
+                root,
+                &std::path::PathBuf::from(r"c:\repo\worktree\src\a.rs")
+            ));
+            assert!(!is_within(
+                root,
+                &std::path::PathBuf::from(r"C:\Repo\Other\a.rs")
+            ));
         }
         #[cfg(not(windows))]
         {
             let root = std::path::Path::new("/repo/worktree");
-            assert!(is_within(root, std::path::Path::new("/repo/worktree/src/a.rs")));
+            assert!(is_within(
+                root,
+                std::path::Path::new("/repo/worktree/src/a.rs")
+            ));
             assert!(!is_within(root, std::path::Path::new("/repo/other/a.rs")));
         }
     }
@@ -1284,7 +1306,10 @@ mod tests {
         assert_eq!(resolve_commit(dir.path(), &sha).expect("sha"), sha);
         for bad in ["", "  ", "--output=evil", "-h", "not-a-revision"] {
             assert!(
-                matches!(resolve_commit(dir.path(), bad), Err(WorkspaceError::InvalidBase(_))),
+                matches!(
+                    resolve_commit(dir.path(), bad),
+                    Err(WorkspaceError::InvalidBase(_))
+                ),
                 "base `{bad}` must be rejected"
             );
         }

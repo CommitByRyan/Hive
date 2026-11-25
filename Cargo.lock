@@ -422,6 +422,7 @@ dependencies = [
  "hive-store",
  "hive-tools",
  "hive-types",
+ "hive-workspace",
  "http-body-util",
  "rusqlite",
  "serde",
