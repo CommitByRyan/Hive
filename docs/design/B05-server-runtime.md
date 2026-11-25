@@ -1,7 +1,7 @@
 # B05 Server 执行运行时设计
 
-> 状态：design ready；只写设计，不写业务代码。基线 `378dce8`（B03 合并后）。
-> 结论先行：B05 在 `hive-server` 用 `spawn_blocking` 驱动 `ThreadedExecutor` + `WorkerAgentExecutor`，新增 `hive-planner` 承担 goal→Plan；`POST /api/missions` 自动启动；pause 用协作式 node 边界、cancel 触发租约令牌；重启复用 `run_startup_recovery` 后自动重驱动未终态 Mission；`delta_tx` 经 `with_delta_sink`→`publish_delta` 接通，`agent_messages` 写入需幂等化。
+> 状态：H00 已收口（ADR 0010）；实现蓝本，未写业务代码。基线 `378dce8`（B03 合并后）。
+> 结论先行：B05 在 `hive-server` 用 `spawn_blocking` 驱动 `ThreadedExecutor` + `WorkerAgentExecutor`，新增 `hive-planner` 承担 goal→Plan；`POST /api/missions` 自动启动；pause 用协作式 node 边界、cancel 触发租约令牌；重启复用 `run_startup_recovery` 后自动重驱动未终态 Mission；`delta_tx` 经 `with_delta_sink`→`publish_delta` 接通，`agent_messages` 写入需幂等化。实现前先完成 B06（真实模型目录 + `reasoning_effort`），深水实现使用 `qoder-cn/hmodel` max。
 
 ## 1. 规划器协议（goal→Plan）
 
@@ -44,9 +44,9 @@
 
 ### 1.4 冻结 vs 内部
 
-- 冻结：事件 `kind`（`plan.created`/`plan.revised`/`plan.degraded`）与事件封套；`install_plan` 已把 `plan.created` payload 定为 `{plan_id, nodes:[{node_id,deps[]}]}`。
+- 冻结：事件 `kind`（`plan.created`/`plan.revised`/`plan.degraded`）与事件封套；`install_plan` 已把 `plan.created` payload 的既有 `{plan_id, nodes:[{node_id,deps[]}]}` 定为兼容基线。
 - 内部（实现可改，不冻结）：planner prompt、输出 JSON 的 `steps[].depends_on` 形状、`NodeSpec{role,model,objective,workspace_root}`、角色目录内容。
-- 待 H00 收口：`plan.created`/`plan.revised` payload 是否含 `steps[]`（title/agent/instruction）供 UI 展示，见 §12。
+- H00 已收口：`plan.created`/`plan.revised` 追加**可选** `steps[]` 与 planner `usage`，既有 `plan_id`/`nodes` 不变；`plan.degraded` 追加可选降级原因。用于 UI 展示、恢复与预算审计，见 ADR 0010。
 
 ## 2. 映射与校验
 
@@ -87,7 +87,7 @@ step[i] ─→ PlanNode{ node_id: NodeId::new(),
 
 ### 4.2 自动启动 vs 显式启动
 
-- **自动启动**：`POST /api/missions` 创建 Mission（`queued`）+ `mission.created` 后立即返回 201，随后 `spawn_blocking` 启动执行循环，Mission 依次 `queued→planning→running`。对齐参考实现 `MissionRunner.start` 与桌面“创建即运行”预期。
+- **自动启动**：`POST /api/missions` 创建 Mission（`queued`）+ `mission.created` 后立即返回 201，随后 `spawn_blocking` 启动执行循环，Mission 依次 `queued→planning→running`。`mission.started` 在 plan 安装成功后、首个 node 领取前只发一次。对齐参考实现 `MissionRunner.start` 与桌面“创建即运行”预期。
 - 双重启动防护：内存注册表 `HashMap<MissionId, Arc<MissionHandle>>`（含 `CancellationToken` 与 pause 标志）+ 持久状态守卫；对已 `planning/running/paused` 的 Mission 再触发启动返回 `409 mission_already_active`。
 - 执行循环终止条件：Mission 到终态（`done/failed/cancelled`）、`cancel` token 触发、或进程 shutdown。
 
@@ -111,7 +111,8 @@ step[i] ─→ PlanNode{ node_id: NodeId::new(),
   - `planning` 且已有 `plan.created` → 从 `plan.created` payload 重建 `Plan`，恢复调度（跳过重规划）。
   - `planning` 且无 `plan.created` → 重跑 planner。
   - `running/paused` → 从 `plan.created` 重建 Plan，对 `ready/retry_ready` 的 node 继续调度；`needs_recovery` 保持不动，等人工 retry。
-- **必须新增**：`Plan` 重建读模型（从 `plan.created` payload 反序列化 node_id+deps），供恢复与 F05 渲染 DAG 边。当前 `install_plan` 只写事件、`nodes` 表不存 deps，缺只读重建；是否落 `V8 plans/plan_edges` 表还是事件重放，见 §12 ADR-4。
+- **必须新增**：`Plan` 重建读模型（从 `plan.created`/`plan.revised` payload 的 `steps[]` 反序列化节点、依赖与角色/模型），供恢复与 F05 渲染 DAG 边。当前 `install_plan` 只写事件、`nodes` 表不存 deps 或 spec，缺只读重建。
+- H00 已裁决（ADR-4）：v1 **不新增 V8**；优先从事件重放并把 `steps[]` 作为只读投影。旧 `plan.created` 若缺 `steps[]` 且 Mission 非终态，恢复 fail-closed（Mission 置 failed 并记录原因），不得猜测角色或重跑未知计划；`plan.revised` 以同一 Run 最新有效版本为准。
 - 重复启动防护：注册表 + 持久状态守卫（§4.2）；恢复驱动是幂等的（节点终态不重复 start，`on_started` 只 claim 非终态）。
 
 ## 7. 流与持久化接线
@@ -130,7 +131,8 @@ step[i] ─→ PlanNode{ node_id: NodeId::new(),
 ## 9. 安全与预算
 
 - 并发上限：per-mission `max_parallel`（config，默认 2）+ 全局 node 并发上限（运行时注册表共享信号量，默认 4），两者取小；防模型请求打爆本机网关。
-- 预算/工具审批：复用 `AgentRunner` 的 node/turn token 预算、`StoreApprovalGate`、`ApprovalPolicy`、`hive-tools` 统一 `policy→approval→execute→audit`。planner 那次模型调用是否计入 Mission 预算账本，需 H00 定归属（§12 ADR-6）。
+- 预算/工具审批：复用 `AgentRunner` 的 node/turn token 预算、`StoreApprovalGate`、`ApprovalPolicy`、`hive-tools` 统一 `policy→approval→execute→audit`。H00 已裁决（ADR-6）：planner 调用计入 Mission 预算，不得静默不计量。
+- planner 预算落法：通过 Mission 级预算扣减方法记录 planner 的 requests/tokens（不新增 schema）；`plan.created/revised` payload 带 `usage` 供审计。预算超限则 Mission `failed`（`budget_exceeded`），不启动执行；若无法记录预算事实，planner 也 fail-closed。
 - 网络/路径：`hive-policy` 的 SSRF/路径沙箱已冻结；planner 只发一次无工具模型请求。sandbox 根用 `config.sandbox_dir`。
 - planner fail-closed：模型不可用或降级计划仍非法 → `mission.failed`，绝不伪造空 Plan 或 done。
 
@@ -147,7 +149,7 @@ step[i] ─→ PlanNode{ node_id: NodeId::new(),
 | 并发/无重复 | 同 node 并发启动/同 turn 重放 | `on_started` 只 claim 一次，`agent_messages` 同 `(turn_id,ordinal)` 不重复、不报唯一约束错误 |
 | 失败注入 | 模型 429/5xx、工具失败、DB busy | 429/5xx 网关内重试后 node 级重试（budget 内）；工具失败按重试预算；DB busy 因 busy_timeout=5s 等待后成功或明确报错 |
 
-## 11. 实现 checkpoint（建议模型 `auto/deepseek-v4-pro` xhigh）
+## 11. 实现 checkpoint（`qoder-cn/hmodel` max；B06 完成后再开）
 
 - CP1 planner crate + 协议：新建 `hive-planner`，goal→`Plan`、`plan.degraded` 降级、校验；单测覆盖 429/坏 JSON/环/空 steps。产物：planner 单测绿 + `validate_plan` 边界。
 - CP2 执行循环接线：`AppState` 增 db_path/config/dispatcher/gateway，`spawn_blocking`+`ThreadedExecutor`+`WorkerAgentExecutor`；`POST /api/missions` 自动启动 + 409 防护。产物：真 goal 一条龙到 `mission.done`。
@@ -157,20 +159,21 @@ step[i] ─→ PlanNode{ node_id: NodeId::new(),
 
 文件所有权：`hive-server` 的 `lib.rs/routes.rs/state.rs/main.rs`（B05，与 B03/B04 串行）；`hive-runtime`（必要时 `WorkerAgentExecutor` sink 与 Plan 重建读模型）；新建 `crates/hive-planner/**`。不碰 `hive-store` schema/迁移（幂等化若需改 INSERT 语义，先报 H00）。
 
-## 12. 风险与 ADR 候选
+## 12. H00 裁决与风险
 
-- ADR-1 新 crate `hive-planner`：**需 H00 裁决**（新增 crate 边界）。
-- ADR-2 planner 协议 payload：`plan.created/plan.revised/plan.degraded` payload 是否冻结 `steps[]`/降级原因字段：**需 H00 裁决**。
-- ADR-3 执行循环所有权与自动启动语义：**需 H00 裁决**（自动启动 vs 显式 start、`mission.started` 时机）。
-- ADR-4 Plan 边持久化读模型：`V8 plans/plan_edges` 表 vs 从 `plan.created` 事件重放：**需 H00 裁决**（涉及 schema/迁移）。
-- ADR-5 pause/cancel 在途 Node 停止边界（node vs turn）与 retry 跨 Run session：**需 H00 裁决**。
-- ADR-6 预算/并发上限归属与 planner 调用是否计入 Mission 预算：**需 H00 裁决**。
+- ADR-1（accepted）：新建 `hive-planner`；只依赖 `hive-llm` + `hive-runtime`（及 planner 内部角色常量），不依赖 HTTP/store/schema。
+- ADR-2（accepted）：`plan.created`/`plan.revised` 可追加 `steps[]`（`node_id/title/agent/model/objective/depends_on/retry_budget/workspace_root`）与 `usage`；既有字段不变，事件 `schema_version` 不变；`plan.degraded` 可带 `reason`/`fallback`。
+- ADR-3（accepted）：`POST /api/missions` 自动启动并立即返回 201；重复启动 409 `mission_already_active`；`mission.started` 在 plan 安装后、首个 node 领取前发一次。
+- ADR-4（accepted）：v1 不新增 V8，使用 `plan.created/revised` 事件重放重建 Plan；缺 `steps[]` 的非终态 Mission 恢复 fail-closed。事件保留策略只归档终态 Mission，非终态恢复安全。
+- ADR-5（accepted）：pause 只到 node 边界，在途 node 跑完；cancel 用 token；节点级 retry 不复活终态 Run，执行时新建 Agent Session；用户追加要求才新建 Run。
+- ADR-6（accepted）：planner usage 计入 Mission 预算；并发上限为 per-mission `max_parallel` 与全局上限取小；planner 无法计量时 fail-closed。
+- **B06 前置（H00 新增）**：当前 `ModelCatalog::new()` 在 server 主进程为空，`/api/models` 与 `/ready` 不能依赖它；`ChatRequest`/`AgentSpec` 也没有 `reasoning_effort`。B06 必须先完成真实目录加载、effort 贯通与策略校验（HungerG 仅 `low/high/max`），B05 不得把固定模型名当成模型目录已就绪。
 - 可在实现对话内决定：pipeline 内部命名、`plan_id` 派生、全局并发默认值、`deps` 只读投影字段名。
 
 ## Handoff
 
-**状态**：设计完成，未实现，待 H00/H00-D 审核。
-**改动文件**：仅新增 `docs/design/B05-server-runtime.md`。
-**验证证据**：只读检查了 `docs/ARCHITECTURE.md`、`docs/PROTOCOL.md`、`docs/design/H08-http-console.md`、`docs/reference/HIVE_BUILD_SPEC.md` §7/§8、`crates/hive-runtime/src/{threaded,scheduler,plan,recovery,lifecycle,delta,lib}.rs`、`crates/hive-server/src/{main,state,routes,lib,sse}.rs`、`crates/hive-agent/src/{runner,node_executor,worker_executor,spec,lib}.rs`、`crates/hive-llm/src/{gateway,transport,delta}.rs`、`crates/hive-cli/src/main.rs`、`docs/ADR/0007|0008|0009`、`docs/desktop/{WHITEBOARD,ORCHESTRATION}.md`；确认 WAL+busy_timeout=5000 在 `hive-store/schema.rs`、`SCHEMA_VERSION=7`。未运行 cargo。
-**遗留风险**：`Plan` 边缺只读重建模型（§6/§12 ADR-4）；`WorkerAgentExecutor` 无 delta sink（§7）；`agent_messages` 幂等缺失（§7）；pause 只到 node 边界（§5）。
-**建议下一步**：H00-D 与 H00 审核本文，先裁决 ADR-1/3/4，再开 B05 实现对话。
+**状态**：H00 已收口，设计冻结；未实现。B06 是 B05 的前置包，B05 尚未创建。
+**改动文件**：仅新增 `docs/design/B05-server-runtime.md`（H00 收口补裁决，见 ADR 0010）。
+**验证证据**：只读检查了 `docs/ARCHITECTURE.md`、`docs/PROTOCOL.md`、`docs/design/H08-http-console.md`、`docs/reference/HIVE_BUILD_SPEC.md` §7/§8、`crates/hive-runtime/src/{threaded,scheduler,plan,recovery,lifecycle,delta,lib}.rs`、`crates/hive-server/src/{main,state,routes,lib,sse}.rs`、`crates/hive-agent/src/{runner,node_executor,worker_executor,spec,lib}.rs`、`crates/hive-llm/src/{gateway,transport,delta,catalog,wire}.rs`、`crates/hive-cli/src/main.rs`、`docs/ADR/0007|0008|0009`、`docs/desktop/{WHITEBOARD,ORCHESTRATION}.md`；确认 WAL+busy_timeout=5000 在 `hive-store/schema.rs`、`SCHEMA_VERSION=7`；实测 Magpie `qoder-cn/hmodel` 仅有 `low/high/max`。未运行 cargo。
+**遗留风险**：B06 未完成前 `hive-server` 模型目录为空且 effort 不能生效；`Plan` spec 依赖新增 `steps[]`；`WorkerAgentExecutor` 无 delta sink（§7）；`agent_messages` 幂等缺失（§7）；pause 只到 node 边界（§5）。
+**建议下一步**：先派 B06（模型目录 + effort），合并并验证后再派 B05；B05 按 CP1–CP5 执行，验收真实 goal→planner→DAG→executor→transcript/delta。

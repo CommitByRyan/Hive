@@ -164,6 +164,7 @@ Run 是 Mission 的一次规划/执行生命周期；追加要求或恢复可以
 - 事件 `kind` 的规范形式是 dotted（`EventKind::as_str()`）；SSE `event:` 名、JSON 封套 `kind` 与 `events.kind` 列必须一致。旧 `envelope_json` 中的 snake_case 只做只读兼容，新写入必须 dotted（ADR 0008）。
 - `run_id`、`node_id`、`session_id` 在 Mission 级事件上允许为 `null`；读取方必须按可空处理。
 - `mission_id` 表示事件作用域；除保留的系统作用域 `m_00000000-0000-4000-8000-000000000000` 外，持久化事件必须引用真实 Mission。系统作用域用于没有单一 Mission 所有者的进程级事件（当前为 `routine.updated`/`routine.deleted`/`routine.error`），不是 `missions` 行，不得被调度或当作普通 Mission 查询；`routine.triggered` 必须使用本次创建的真实 Mission。详见 ADR 0006。
+- `plan.created`/`plan.revised` 的既有 `{plan_id, nodes:[{node_id,deps[]}]}` 不变；可按 ADR 0010 追加可选 `steps[]`（节点语义与恢复投影）和 `usage`（planner 预算审计）。`plan.degraded` 可追加可选 `reason`/`fallback`。读取方必须容忍这些字段缺省；`mission.started` 在 Plan 安装成功后、首个 Node 领取前发一次。
 
 ## 4. 首版事件族
 
