@@ -98,7 +98,7 @@ B06 与 B05 共享 `hive-agent`/`hive-runtime`/`hive-server`，必须串行；B0
 
 ### D9 未来模型派发
 
-自 2026-11-25 起，项目未来派发中的 `deepseek-v4-pro` 统一替换为 `qoder-cn/hmodel`（HungerG）；DeepSeek V4.1 Flash 保留给轻量工具、数据层、打包和 orchestrator 盯盘。历史对话/完成记录中的实际模型不改写。
+自 2026-11-25 起，项目未来派发中的 `deepseek-v4-pro` 曾短暂统一替换为 `qoder-cn/hmodel`（HungerG）；同日晚上撤销该路由，后续新派发恢复 `auto/deepseek-v4-pro` xhigh（Magpie 实测最高档，无 ultra），DeepSeek V4.1 Flash 保留给轻量工具、数据层、打包和 orchestrator 盯盘。历史对话/完成记录中的实际模型不改写。
 
 ## 后果
 

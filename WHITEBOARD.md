@@ -3,7 +3,7 @@
 > 唯一操作看板。所有对话先读本文件及自己的 runbook。
 > 只有 H00 总控可以修改本文件；其他阶段通过 handoff 汇报，不直接改白板。
 > 约定：完成的对话**不归档**，保留在侧栏供回看；归档记录当前为空。
-> 最近更新：2026-11-25（B06 已合并，B05 进入实现）
+> 最近更新：2026-11-25（B06 已合并，B05 进入实现；模型路由回 V4 Pro xhigh）
 
 ## 当前门
 
@@ -23,7 +23,7 @@ W0 已完成并合并：F00 前端契约（提交 `081642d`，384 行）+ B01 tr
 
 W1 已完成并合并：B02 实时流/控制面（worktree `58ab347` → main `8bb339f`）。`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。已落地真实 runner 写 `agent_messages`、控制面 pause/resume/cancel/retry/abort、approval 详情、ephemeral delta 端点、EventKind JSON dotted 统一与旧 snake_case 兼容。H00 已把 V7 与 dotted `kind` 写入 `docs/PROTOCOL.md`。
 
-下一步 W2：B03、B05D、B06 已完成并合并。B06 以 worktree `310aeea` 交付，main 合入 `e09071a` + `7752126` + `ec5bca4` + `c156b32`，主仓 `scripts/verify.ps1` → 408 passed / 1 ignored；独立审计 P0/P1/P2 清零。B06 已把真实 Magpie 目录、`reasoning_effort` 贯通和默认 fail-closed 目录校验接入执行前路径。B05 Server 执行运行时已开（`qoder-cn/hmodel` max，worktree `C:\Users\24096\.codex\worktrees\b05a\Hive`，基线 `40acc8d`），补 planner、executor 驱动与 `delta_tx` 生产者。B05 必须继续使用 `AppState::model_gateway`，不得绕过目录校验；B05 未合并前 F03/F04 不能只靠端点联调。F01/F02 仍 blocked-on-user：本机只有 GNU Rust 工具链，`cl.exe/link.exe` 缺失；npm 依赖安装与 MSVC Build Tools 都需用户/H00 明确授权。
+下一步 W2：B03、B05D、B06 已完成并合并。B06 以 worktree `310aeea` 交付，main 合入 `e09071a` + `7752126` + `ec5bca4` + `c156b32`，主仓 `scripts/verify.ps1` → 408 passed / 1 ignored；独立审计 P0/P1/P2 清零。B06 已把真实 Magpie 目录、`reasoning_effort` 贯通和默认 fail-closed 目录校验接入执行前路径。B05 Server 执行运行时已开（首发 `qoder-cn/hmodel` max；后续轮次切 `auto/deepseek-v4-pro` xhigh；worktree `C:\Users\24096\.codex\worktrees\b05a\Hive`，基线 `40acc8d`），补 planner、executor 驱动与 `delta_tx` 生产者。B05 必须继续使用 `AppState::model_gateway`，不得绕过目录校验；B05 未合并前 F03/F04 不能只靠端点联调。F01/F02 仍 blocked-on-user：本机只有 GNU Rust 工具链，`cl.exe/link.exe` 缺失；npm 依赖安装与 MSVC Build Tools 都需用户/H00 明确授权。
 
 对话（不归档）：F00 `01a210fe-7f5d-7a93-9a35-687ac9ac584d`；B01 `01a210fe-b417-78f3-89c8-3bcdf43e4509`；B02 `01a21121-8c26-7991-9e9e-f2248fad439e`；B03 `01a211cd-9df8-7dc3-84ff-e482c6651c6a`；B05D `01a211e1-0d30-7f71-ba2e-3d525c1b2ae0`；B06 `01a21292-01dc-7a10-9460-545f221ad338`；B05 `01a212ba-6539-7ec2-89b8-fb6d1f1e9f3b`；总编排副对话 `01a210fa-769d-7e70-b233-01f7a7e21336`。
 
@@ -97,7 +97,7 @@ W1 已完成并合并：B02 实时流/控制面（worktree `58ab347` → main `8
 | H08 | 可见对话 `01a2084e-56e9-75e2-88e3-07327a218ac6`（glm-5.3 max → pro high） | `crates/hive-server`、11 路由、SSE、最小控制台 | `.codex/worktrees/aa44/Hive` | done, merged `e720968` |
 | H09 设计 | 可见对话 `01a20812-2ebb-7e32-b375-a703c9313edc`（pro high） | 只写 `docs/design/H09-recovery-observability.md` | main `f5ef9b4` | done, ADR 0005 accepted |
 | B06 | 可见对话 `01a21292-01dc-7a10-9460-545f221ad338`（`qoder-cn/hmodel` max） | `hive-llm` 真实目录、`ChatRequest/AgentSpec/NodeSpec` effort、执行前 fail-closed 校验；不改 schema | `.codex/worktrees/37c6/Hive`，基线 `83a0068` | done, merged `c156b32`, verified 408/1 |
-| B05 | 可见对话 `01a212ba-6539-7ec2-89b8-fb6d1f1e9f3b`（`qoder-cn/hmodel` max） | 新建 `hive-planner`；server 驱动 `ThreadedExecutor`；`delta_tx` 生产者；pause/cancel/retry；必须走 `AppState::model_gateway` | `C:\Users\24096\.codex\worktrees\b05a\Hive`，基线 `40acc8d` | active |
+| B05 | 可见对话 `01a212ba-6539-7ec2-89b8-fb6d1f1e9f3b`（首发 `qoder-cn/hmodel` max；后续 `auto/deepseek-v4-pro` xhigh） | 新建 `hive-planner`；server 驱动 `ThreadedExecutor`；`delta_tx` 生产者；pause/cancel/retry；必须走 `AppState::model_gateway` | `C:\Users\24096\.codex\worktrees\b05a\Hive`，基线 `40acc8d` | active |
 
 合并基线：`7539078`（0.1.2 发布证据提交；主仓复验 `All checks passed`，354 passed / 1 ignored）。H08、H06b、H06c、H10、H03b-1、H09a、H03b-2、H06d-2、H09b、H09d、H03b-3、H03b-4、H09c、H11、H13 的测试均作为不退化门槛；V6 已由 H09b 落地并冻结，H11/H12/0.1.1/0.1.2 未改迁移 SQL。
 
@@ -130,23 +130,23 @@ R08 审计结论：无 P0。P1-1/P1-2 已由 H09d 修复（启动恢复接线、
 
 原则：契约与深水区用推理强的模型，实现用工具调用稳的模型，UI 与协议整合用长文模型；同一对话可在阶段边界换模型，但**不要在一轮实现中途换**。
 
-2026-11-25 起，未来新派发不再使用 `auto/deepseek-v4-pro`，统一替换为 `qoder-cn/hmodel`（HungerG）；HungerG 实测强度为 `low/high/max`，没有 `xhigh`。历史完成记录中的实际模型不改写。
+2026-11-25 晚些时候撤销 HungerG 路由：后续新派发深水区统一用 `auto/deepseek-v4-pro` xhigh（Magpie 实测最高档为 xhigh，没有 ultra）；轻量任务仍用 `auto/deepseek-v4.1-flash` high。历史完成记录中的实际模型不改写，B05 当前轮不打断、下一轮起切换。
 
 | 阶段 | 初始模型 | 换模时机 |
 |---|---|---|
-| H00 总控/契约/集成 | `qoder-cn/hmodel` max | 需要独立复审时另开 kimi 对话 |
+| H00 总控/契约/集成 | `auto/deepseek-v4-pro` xhigh | 需要独立复审时另开 kimi 对话 |
 | R0x 独立审计 | `workbuddy/kimi-k3.1-pro` | 只读，不写代码 |
-| H01/H02 实现主体 | `workbuddy/deepseek-v4.1-flash` | schema/恢复设计段落切 `qoder-cn/hmodel` max |
-| H03 工具与安全 | `qoder-cn/hmodel` max | 平台细节审查可交 mimo |
-| H04/H05 执行内核 | `qoder-cn/hmodel` max | 样板代码段落可切 flash |
-| H06 多 Agent/worktree | `qoder-cn/hmodel` max | 文档与 runbook 段落可切 flash |
-| H07 模型网关 | `workbuddy/deepseek-v4.1-flash` | 流式/重试语义切 `qoder-cn/hmodel` max |
-| H08 Web/API | `workbuddy/glm-5.3` | SSE 并发段落切 `qoder-cn/hmodel` max |
+| H01/H02 实现主体 | `workbuddy/deepseek-v4.1-flash` | schema/恢复设计段落切 `auto/deepseek-v4-pro` xhigh |
+| H03 工具与安全 | `auto/deepseek-v4-pro` xhigh | 平台细节审查可交 mimo |
+| H04/H05 执行内核 | `auto/deepseek-v4-pro` xhigh | 样板代码段落可切 flash |
+| H06 多 Agent/worktree | `auto/deepseek-v4-pro` xhigh | 文档与 runbook 段落可切 flash |
+| H07 模型网关 | `workbuddy/deepseek-v4.1-flash` | 流式/重试语义切 `auto/deepseek-v4-pro` xhigh |
+| H08 Web/API | `workbuddy/glm-5.3` | SSE 并发段落切 `auto/deepseek-v4-pro` xhigh |
 | H09 定时/可观测 | `workbuddy/deepseek-v4.1-flash` | — |
-| H10 测试/基准 | `workbuddy/deepseek-v4.1-flash` | 故障注入设计切 `qoder-cn/hmodel` max |
-| H11 发布/迁移 | `qoder-cn/hmodel` max | 发布前另开独立审计对话 |
+| H10 测试/基准 | `workbuddy/deepseek-v4.1-flash` | 故障注入设计切 `auto/deepseek-v4-pro` xhigh |
+| H11 发布/迁移 | `auto/deepseek-v4-pro` xhigh | 发布前另开独立审计对话 |
 
-禁止：`mimo-v2.6-pro` 不单独承担大批量 apply_patch（H01b 已出现多次工具调用格式错误），只用于平台/安全审查。`qoder-cn/hmodel` 禁止写 `xhigh`，只能使用 `low/high/max`。
+禁止：`mimo-v2.6-pro` 不单独承担大批量 apply_patch（H01b 已出现多次工具调用格式错误），只用于平台/安全审查。2026-11-25 起不再新派 HungerG；`auto/deepseek-v4-pro` 实测只支持 `none/high/xhigh`，质量档用 `xhigh`，禁止写 `ultra`。
 
 ## 执行波次
 

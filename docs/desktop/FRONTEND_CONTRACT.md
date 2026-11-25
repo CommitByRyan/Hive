@@ -4,7 +4,7 @@
 > 所有者：F00；由 H00-D 收口
 > 基线：main `35d2ade`（本文件之上的工作区为只读事实来源）
 > 读者：F01–F08、B01–B04、A01
-> 包-模型路由（H00 裁决，以 ORCHESTRATION.md 为准）：B02 实际使用 `auto/deepseek-v4-pro` xhigh（历史）；自 2026-11-25 起 B04/B05 = `qoder-cn/hmodel` max；F01 = `auto/glm-5.3` high。
+> 包-模型路由（H00 裁决，以 ORCHESTRATION.md 为准）：B02 实际使用 `auto/deepseek-v4-pro` xhigh（历史）；自 2026-11-25 晚起 B04/B05 后续轮次 = `auto/deepseek-v4-pro` xhigh；F01 = `auto/glm-5.3` high。
 > 本文件是**接口契约**，不是实现说明。它只声明“桌面端与后端之间、前端各视图之间必须遵守的形状与语义”；不修改 schema / 迁移 / 协议 / 业务代码。
 
 ## 0. 范围与事实来源

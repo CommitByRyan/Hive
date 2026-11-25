@@ -2,7 +2,7 @@
 
 > 桌面子项目唯一看板。由 H00-D 维护；H00-D 只改本文件与 `docs/desktop/ORCHESTRATION.md`，不改根 `WHITEBOARD.md`。
 > 所有桌面实现对话开工前先读本文件、`docs/desktop/ORCHESTRATION.md` 与根 `AGENTS.md`。
-> 最近更新：2026-11-25（B06 已合并，B05 进入实现）
+> 最近更新：2026-11-25（B06 已合并，B05 进入实现；模型路由回 V4 Pro xhigh）
 
 ## 0. 结论先行
 
@@ -36,9 +36,9 @@ W0（F00 契约 + B01 transcript/模型目录）、W1 B02、W2 B03/B05D/B06 均�
 | B02 | 实时流/控制面（不含 diff） | `hive-llm` 增量、`hive-server` 路由/SSE/state、`hive-runtime` 控制；H00 条件批准追加 `hive-store`（pause/resume/cancel 事务 + 审批参数查询，不改 schema/迁移/transcript 读语义）与 `hive-types`（`mission.paused`/`mission.resumed` EventKind）、老 Web 控制台命名事件；agent.delta、pause/resume/cancel/retry/abort、approval 完整参数；ADR 0008 + 事务测试；EventKind JSON `kind` 统一 dotted、反序列化兼容旧 snake_case、加回归测试 | `auto/deepseek-v4-pro` xhigh | B01 合并后 | W1 |
 | B03 | Tauri 后端集成（已合并） | `hive-server`（origin/CORS/token/port0/ready/shutdown）、`hive-config`（仅 port 0）、ADR 0009 | `auto/deepseek-v4.1-flash` high | B02 合并后 | W2 done |
 | B06 | 模型策略与真实目录（前置） | `hive-llm`（`ChatRequest.reasoning_effort`）、`hive-agent`（`AgentSpec`/runner）、`hive-runtime`（`NodeSpec`）、`hive-server`（启动加载 Magpie 目录）；不写 schema | `qoder-cn/hmodel` max | B03 合并后 | W2 前置 |
-| B05 | Server 执行运行时（必须项） | `hive-server`（驱动 executor/runner、`delta_tx` 生产者接线；必要时 `hive-runtime`）、新建 `hive-planner`；`hive-store` 仅追加 Mission 生命周期方法，不改 schema | `qoder-cn/hmodel` max | B06 合并后（与 B03/B04 串行，共享 hive-server） | W2 |
+| B05 | Server 执行运行时（必须项） | `hive-server`（驱动 executor/runner、`delta_tx` 生产者接线；必要时 `hive-runtime`）、新建 `hive-planner`；`hive-store` 仅追加 Mission 生命周期方法，不改 schema | 首发 `qoder-cn/hmodel` max；后续 `auto/deepseek-v4-pro` xhigh | B06 合并后（与 B03/B04 串行，共享 hive-server） | W2 |
 | B05D | Server 运行时设计（只写文档） | `docs/design/B05-server-runtime.md`（planner 协议、执行循环、恢复/取消、delta 接线、验收） | `auto/deepseek-v4-pro` xhigh | B03 合并后 | W2 设计 |
-| B04 | Review 后端 | worktree 列表/状态、diff、merge preview/apply、approval diff 上下文 | `qoder-cn/hmodel` max | B03 与 B05 合并后（共享 hive-server） | W3 |
+| B04 | Review 后端 | worktree 列表/状态、diff、merge preview/apply、approval diff 上下文 | `auto/deepseek-v4-pro` xhigh | B03 与 B05 合并后（共享 hive-server） | W3 |
 | F01 | Tauri 壳 | 新建 `desktop/`（Tauri 2 + React 19 + TS + IPC） | `auto/glm-5.3` high | F00（契约）、B03（联调） | W1 |
 | F02 | 设计系统 | `desktop/src/design/`（token、组件、布局） | `auto/glm-5.3` high | F00 | W2 |
 | F03 | 数据层 | `desktop/src/data/`（API client、SSE 重连、状态） | `auto/deepseek-v4.1-flash` high | F00、B02、B05（delta 生产者） | W3 |
@@ -109,7 +109,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 ## 7. 模型路由
 
 - 总编排副对话（H00-D）自 2026-11-25 起改用 `auto/deepseek-v4.1-flash` high 做轻量盯盘；B02 已完成，实际模型保留历史记录。
-- 契约/深水区（自 2026-11-25）：`qoder-cn/hmodel`（HungerG）max；没有 xhigh，不得写 xhigh
+- 契约/深水区（自 2026-11-25 晚）：`auto/deepseek-v4-pro` xhigh（实测最高档）；不再新派 HungerG
 - `auto/deepseek-v4-pro` 不再用于新派发；只保留历史完成记录，不篡改当时实际模型
 - 工具型实现/壳/打包：`auto/deepseek-v4.1-flash` high
 - 长 UI/设计系统：`auto/glm-5.3` high；复杂策略用 max
@@ -136,7 +136,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | B03 Tauri 后端集成 | `01a211cd-9df8-7dc3-84ff-e482c6651c6a` | `auto/deepseek-v4.1-flash` high | `hive-config`（仅 `HIVE_PORT=0`）、`hive-server`（origin/CORS/token/ready/shutdown）、ADR 0009 | worktree `91bf16e`+`5ed7dfe` → main `21f3679`/`378dce8` | done, merged |
 | B05D Server 运行时设计 | `01a211e1-0d30-7f71-ba2e-3d525c1b2ae0` | `auto/deepseek-v4-pro` xhigh（生成）；H00 收口用 HungerG max | 只写 `docs/design/B05-server-runtime.md`；不写代码、不跑 cargo | worktree `a25d` `f6b9f1a` → main `3527692`；H00 `09800eb`；ADR 0010 | done, design accepted |
 | B06 模型策略与真实目录 | `01a21292-01dc-7a10-9460-545f221ad338` | `qoder-cn/hmodel` max | `ModelCatalog` 真实加载、`ChatRequest/AgentSpec/NodeSpec` effort、执行前 fail-closed 校验；不改 schema | worktree `310aeea` → main `c156b32` | done, merged, verified 408/1 |
-| B05 Server 执行运行时 | `01a212ba-6539-7ec2-89b8-fb6d1f1e9f3b` | `qoder-cn/hmodel` max | `hive-server` 驱动 executor/runner、planner、`delta_tx` 生产者；必须走 `AppState::model_gateway` | `C:\Users\24096\.codex\worktrees\b05a\Hive`，基线 `40acc8d` | active |
+| B05 Server 执行运行时 | `01a212ba-6539-7ec2-89b8-fb6d1f1e9f3b` | 首发 `qoder-cn/hmodel` max；后续 `auto/deepseek-v4-pro` xhigh | `hive-server` 驱动 executor/runner、planner、`delta_tx` 生产者；必须走 `AppState::model_gateway` | `C:\Users\24096\.codex\worktrees\b05a\Hive`，基线 `40acc8d` | active |
 | F01 Tauri 壳（W1） | — | `auto/glm-5.3` high | `desktop/` 窗口/IPC 桩/sidecar 骨架 | — | blocked-on-user（npm/MSVC 授权前不创建） |
 
 - B01 worktree：`C:\Users\24096\.codex\worktrees\dbfe\Hive`（detached HEAD，基线 `5efd2bd`）。
@@ -186,9 +186,9 @@ B01+B02+B03+B06+B05+B04 ──> A01
 3. worktree/diff/merge 端点归 B04；approval 的 diff 由 B04 生成。B02 只保留 agent.delta、pause/resume/cancel/retry/abort、approval 完整参数。
 4. pause/resume 新增持久事件 `mission.paused`/`mission.resumed`，写 ADR 0008（B02 负责）；不走“前端重拉快照”规避事件。不改 `docs/PROTOCOL.md`，H00 后续统一收口。
 5. F01 验收：`desktop/` 能拉起窗口、IPC 桩可调用、sidecar 骨架存在；不写“IPC 能读 health/state”。Tauri→Hive 真正联调归 F03（B03 合并后验证）。
-6. B02 已完成，实际使用 `auto/deepseek-v4-pro` xhigh；自 2026-11-25 起 B05/B04 改用 `qoder-cn/hmodel` max，不再新派 V4 Pro。F01 用 `auto/glm-5.3` high。
+6. B02 已完成，实际使用 `auto/deepseek-v4-pro` xhigh；2026-11-25 曾短暂切到 HungerG，当晚撤销。后续 B05 下一轮起、B04 及新对话统一用 `auto/deepseek-v4-pro` xhigh。F01 用 `auto/glm-5.3` high。
 7. B05D 设计接受，ADR 0010 生效；`hive-planner` 新建，Plan 事件追加可选 `steps[]`/`usage`，v1 不新增 V8。
 8. B06 已合并（`c156b32`）：真实 Magpie 目录、`reasoning_effort` 贯通、默认 fail-closed 目录校验、HungerG low/high/max。B05 必须通过 `AppState::model_gateway` 注入目录，不得裸用 `Gateway::new` 后直接发请求。
 9. B05 允许在 `hive-store` 追加 Mission 生命周期与预算辅助方法，但不得改 V1–V7 schema/迁移/transcript 读语义；需事务测试。
-10. 未来派发统一：深水区 `qoder-cn/hmodel` max；轻量工具/数据/打包 `auto/deepseek-v4.1-flash` high；不在同一轮实现中途换模型。
+10. 未来派发统一：深水区 `auto/deepseek-v4-pro` xhigh（质量优先，实测最高档）；轻量工具/数据/打包 `auto/deepseek-v4.1-flash` high；不在同一轮实现中途换模型，B05 当前轮完成后切换。
 11. B05 的 goal→Plan、executor 驱动、pause/cancel/retry、transcript/delta 与恢复验收，以 ADR 0010 + `docs/design/B05-server-runtime.md` §11 CP1–CP5 为准。

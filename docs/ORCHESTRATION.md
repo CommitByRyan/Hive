@@ -2,7 +2,7 @@
 
 > 回答三个问题：拆成几个板块、分几个对话、每个对话用什么模型。
 > 本文件由 H00 维护；所有实施对话开工前必须先读 `WHITEBOARD.md` 与本文件对应小节。
-> 模型变更（2026-11-25）：未来新派发不再使用 `auto/deepseek-v4-pro`，深水区统一用 `qoder-cn/hmodel`（HungerG）max；历史阶段的模型记录以 `WHITEBOARD.md` 为准，不追改。
+> 模型变更（2026-11-25 晚）：撤销 HungerG 路由，后续新派发深水区统一用 `auto/deepseek-v4-pro` xhigh（Magpie 实测最高档，无 ultra）；历史阶段的模型记录以 `WHITEBOARD.md` 为准，不追改。
 
 ## 1. 为什么必须拆对话
 
@@ -124,14 +124,14 @@
 
 | 模型 | 强项 | 适合 | 不适合 |
 |---|---|---|---|
-| `qoder-cn/hmodel`（HungerG） | 长链推理、状态机、并发；1M context；价格 0 | 契约、schema、调度、恢复、复审、深水区 | 大量机械样板；只支持 low/high/max |
+| `auto/deepseek-v4-pro` | 长链推理、状态机、并发；1M context；最高档 xhigh | 契约、schema、调度、恢复、复审、深水区 | 大量机械样板；没有 ultra |
 | `auto/deepseek-v4.1-flash` | 工具调用稳、改动快 | 实现主体、测试补齐、脚手架 | 复杂并发证明 |
 | `auto/kimi-k3.1-pro` | 长上下文、独立判断 | 只读审计、契约复核 | 长跑实现 |
 | `auto/glm-5.3` | 长文组织、协议与 UI | Web 控制台、文档整合 | 深水区并发 |
 | `auto/mimo-v2.6-pro` | 平台细节、安全视角 | Windows/进程/权限审查 | 大批量打补丁 |
 | `auto/minimax-m3.1-flash` | 快速草稿 | 文档初稿、样例数据 | 关键路径 |
 
-路由以 `auto/*` 与固定 `qoder-cn/*` 为准；`workbuddy/*` 仅作 429 历史备选，不默认使用。`qoder-cn/hmodel` 禁止写 `xhigh`。
+路由以 `auto/*` 为准；`workbuddy/*` 仅作 429 历史备选，不默认使用。2026-11-25 晚起不再新派 `qoder-cn/hmodel`（HungerG）；`auto/deepseek-v4-pro` 只写 `none/high/xhigh`，质量档用 `xhigh`，禁止写 `ultra`。
 
 切换规则：
 
