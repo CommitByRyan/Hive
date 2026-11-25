@@ -21,9 +21,11 @@
 
 W0 已完成并合并：F00 前端契约（提交 `081642d`，384 行）+ B01 transcript/模型目录（worktree 提交 `2cdccc2`，cherry-pick `f42e9b3`）。main 收口提交 `839fa24`，`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored。V7 `agent_messages` 已加入迁移链；`GET /api/missions/{id}/transcript` 与 `GET /api/models` 已实现。
 
-下一步 W1：B02 实时流/控制面（`auto/deepseek-v4-pro` xhigh）可开工；B02 必须补 `agent_messages` 生产写入路径，不能只停留在读模型。F01 Tauri 壳暂缓：本机只有 GNU Rust 工具链，`cl.exe/link.exe` 缺失；npm 依赖安装与 MSVC Build Tools 都需用户/ H00 明确授权。F01 不允许在未授权时安装依赖或声称 Tauri 原生构建已验证。
+W1 已完成并合并：B02 实时流/控制面（worktree `58ab347` → main `8bb339f`）。`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。已落地真实 runner 写 `agent_messages`、控制面 pause/resume/cancel/retry/abort、approval 详情、ephemeral delta 端点、EventKind JSON dotted 统一与旧 snake_case 兼容。H00 已把 V7 与 dotted `kind` 写入 `docs/PROTOCOL.md`。
 
-W0 对话（不归档）：F00 `01a210fe-7f5d-7a93-9a35-687ac9ac584d`；B01 `01a210fe-b417-78f3-89c8-3bcdf43e4509`；总编排副对话 `01a210fa-769d-7e70-b233-01f7a7e21336`。
+下一步 W2：先 B03 Tauri 后端集成（`hive-server` origin/token/port/sidecar，`auto/deepseek-v4.1-flash` high），再 B05 Server 执行运行时（`auto/deepseek-v4-pro` xhigh）。B05 是必须项：当前 `hive-server` 不驱动 executor/runner，`delta_tx` 无生产者，F03/F04 不能只靠端点联调。B03/B05 共享 `hive-server`，必须串行。F01/F02 仍 blocked-on-user：本机只有 GNU Rust 工具链，`cl.exe/link.exe` 缺失；npm 依赖安装与 MSVC Build Tools 都需用户/ H00 明确授权。
+
+对话（不归档）：F00 `01a210fe-7f5d-7a93-9a35-687ac9ac584d`；B01 `01a210fe-b417-78f3-89c8-3bcdf43e4509`；B02 `01a21121-8c26-7991-9e9e-f2248fad439e`；总编排副对话 `01a210fa-769d-7e70-b233-01f7a7e21336`。
 
 ## 阶段状态
 
@@ -58,7 +60,8 @@ W0 对话（不归档）：F00 `01a210fe-7f5d-7a93-9a35-687ac9ac584d`；B01 `01a
 | H13 | worktree 回收的脏数据安全 | done, merged, verified（337/1） | H11、H06d-1 |
 | 0.1.2 | 实时事件与控制台回归修复 | done, verified（354/1） | 0.1.1 |
 | D00 | Desktop 前端契约 + transcript/模型目录 | done, merged, verified（362/1） | 0.1.2 |
-| D01 | Desktop 实时流 / 控制面 | next | D00 |
+| D01 | Desktop 实时流 / 控制面 | done, merged, verified（375/1） | D00 |
+| D02 | Desktop Server 执行运行时 | next | D01 |
 
 ## 活跃工作
 
@@ -101,7 +104,7 @@ R08 审计结论：无 P0。P1-1/P1-2 已由 H09d 修复（启动恢复接线、
 
 仓库卫生：`1453238` 因 `core.autocrlf=true` 把全仓重写成 CRLF；`f5ef9b4` 已加 `.gitattributes`（`* text=auto eol=lf`）并规范化，当前相对 `18f8d80` 只剩 3 个文件 7 行差异。
 
-远端状态（2026-11-25）：`origin=https://github.com/CommitByRyan/Hive.git`；0.1.2 已推送，`origin/main=38a7fa5`。桌面 W0 收口后本地 `main` 为 `839fa24`，尚未 push；后续桌面提交继续等待用户明确授权。
+远端状态（2026-11-25）：`origin=https://github.com/CommitByRyan/Hive.git`；0.1.2 已推送，`origin/main=38a7fa5`。桌面 W1 合并后本地 `main` 已领先 15 个提交，尚未 push；后续桌面提交继续等待用户明确授权。
 
 契约同步：`PROTOCOL.md` 已加入 ADR 0005 与 ADR 0006；`routine.*` 非触发事件使用系统作用域 `m_00000000-0000-4000-8000-000000000000`，合法但不是 `missions` 行。H09b 已按 ADR 0006 收口并合并：`SYSTEM_SCOPE_MISSION_ID` 为单一常量，`routine.triggered` 使用真实 Mission，`list_missions` 不含系统作用域。
 
