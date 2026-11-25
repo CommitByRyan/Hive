@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::error::LlmError;
+use crate::wire::ChatRequest;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ModelsResponse {
@@ -46,7 +47,7 @@ pub struct ModelEntry {
     #[serde(default)]
     pub reasoning_levels: Vec<String>,
     #[serde(default)]
-    pub supported_reasoning_levels: Vec<String>,
+    pub supported_reasoning_levels: Vec<Value>,
     #[serde(default)]
     pub supported_parameters: Vec<String>,
     #[serde(default)]
@@ -88,7 +89,16 @@ impl ModelCapabilities {
 impl From<ModelEntry> for ModelCapabilities {
     fn from(entry: ModelEntry) -> Self {
         let reasoning_levels = if entry.reasoning_levels.is_empty() {
-            entry.supported_reasoning_levels
+            entry
+                .supported_reasoning_levels
+                .iter()
+                .filter_map(|value| {
+                    value
+                        .as_str()
+                        .or_else(|| value.get("effort").and_then(Value::as_str))
+                })
+                .map(str::to_owned)
+                .collect()
         } else {
             entry.reasoning_levels
         };
@@ -179,6 +189,22 @@ impl ModelCatalog {
             .is_some_and(|model| model.supports_reasoning_level(level))
     }
 
+    pub fn validate_request(&self, request: &ChatRequest) -> Result<(), LlmError> {
+        if self.is_empty() {
+            return Err(LlmError::ModelCatalogUnavailable);
+        }
+        self.require(&request.model)?;
+        if let Some(level) = request.reasoning_effort.as_deref() {
+            if !self.supports_reasoning_level(&request.model, level) {
+                return Err(LlmError::UnsupportedReasoningEffort {
+                    model: request.model.clone(),
+                    level: level.to_owned(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub fn context_length(&self, id: &str) -> Option<u64> {
         self.models.get(id).and_then(|model| model.context_length)
     }
@@ -228,6 +254,21 @@ mod tests {
                 "tool_call": true,
                 "supported_reasoning_levels": ["low", "high", "max"]
             },
+            {
+                "id": "qoder-cn/hmodel",
+                "display_name": "HungerG",
+                "context_length": 1000000,
+                "max_output_tokens": null,
+                "tool_call": true,
+                "reasoning": true,
+                "supported_reasoning_levels": [
+                    {"effort": "low"},
+                    {"effort": "high"},
+                    {"effort": "max"}
+                ],
+                "supported_parameters": ["tools", "tool_choice", "reasoning"],
+                "pricing": {"input": "0", "output": "0"}
+            },
             {"display_name": "no id, ignored"}
         ],
         "first_id": "workbuddy/deepseek-v4.1-flash",
@@ -239,7 +280,7 @@ mod tests {
     #[test]
     fn parses_extended_capabilities_and_ignores_unknown_fields() {
         let catalog = ModelCatalog::from_json_str(MODELS).expect("catalog parses");
-        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog.len(), 3);
         let model = catalog
             .require("workbuddy/deepseek-v4.1-flash")
             .expect("model");
@@ -279,5 +320,42 @@ mod tests {
                 .expect("bare array");
         assert_eq!(catalog.len(), 1);
         assert_eq!(catalog.context_length("a/b"), Some(100));
+    }
+
+    #[test]
+    fn hunger_g_uses_real_levels_from_object_array() {
+        let catalog = ModelCatalog::from_json_str(MODELS).expect("catalog parses");
+        let model = catalog.require("qoder-cn/hmodel").expect("model");
+        assert_eq!(model.reasoning_levels, vec!["low", "high", "max"]);
+        assert!(model.supports_reasoning_level("low"));
+        assert!(model.supports_reasoning_level("high"));
+        assert!(model.supports_reasoning_level("max"));
+        assert!(!model.supports_reasoning_level("xhigh"));
+        assert!(model
+            .supported_parameters
+            .iter()
+            .any(|parameter| parameter == "reasoning"));
+    }
+
+    #[test]
+    fn request_policy_rejects_empty_catalog_and_unsupported_effort() {
+        let empty = ModelCatalog::new();
+        let request = ChatRequest::new("qoder-cn/hmodel", vec![]);
+        assert!(matches!(
+            empty.validate_request(&request),
+            Err(LlmError::ModelCatalogUnavailable)
+        ));
+
+        let catalog = ModelCatalog::from_json_str(MODELS).expect("catalog parses");
+        for level in ["low", "high", "max"] {
+            let request = request.clone().with_reasoning_effort(level);
+            assert!(catalog.validate_request(&request).is_ok(), "{level}");
+        }
+        let invalid = request.with_reasoning_effort("xhigh");
+        assert!(matches!(
+            catalog.validate_request(&invalid),
+            Err(LlmError::UnsupportedReasoningEffort { model, level })
+            if model == "qoder-cn/hmodel" && level == "xhigh"
+        ));
     }
 }

@@ -1,4 +1,5 @@
 use crate::accumulate::StreamAccumulator;
+use crate::catalog::ModelCatalog;
 use crate::delta::{stream_deltas, StreamDelta};
 use crate::error::LlmError;
 use crate::retry::{RetryDecision, RetryPolicy};
@@ -13,6 +14,7 @@ use crate::wire::{ChatRequest, ChatResponse};
 pub struct Gateway<T: ChatTransport> {
     transport: T,
     policy: RetryPolicy,
+    model_catalog: Option<ModelCatalog>,
 }
 
 impl<T: ChatTransport> Gateway<T> {
@@ -20,11 +22,16 @@ impl<T: ChatTransport> Gateway<T> {
         Self {
             transport,
             policy: RetryPolicy::default(),
+            model_catalog: None,
         }
     }
 
     pub fn with_policy(transport: T, policy: RetryPolicy) -> Self {
-        Self { transport, policy }
+        Self {
+            transport,
+            policy,
+            model_catalog: None,
+        }
     }
 
     pub fn policy(&self) -> RetryPolicy {
@@ -35,7 +42,20 @@ impl<T: ChatTransport> Gateway<T> {
         &self.transport
     }
 
+    pub fn with_model_catalog(mut self, catalog: ModelCatalog) -> Self {
+        self.model_catalog = Some(catalog);
+        self
+    }
+
+    pub fn validate_request(&self, request: &ChatRequest) -> Result<(), LlmError> {
+        match &self.model_catalog {
+            Some(catalog) => catalog.validate_request(request),
+            None => Ok(()),
+        }
+    }
+
     pub fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, LlmError> {
+        self.validate_request(request)?;
         let mut attempt = 1;
         loop {
             let error = match self.transport.send(request) {
@@ -56,6 +76,7 @@ impl<T: ChatTransport> Gateway<T> {
     }
 
     pub fn collect_stream(&self, request: &ChatRequest) -> Result<StreamAccumulator, LlmError> {
+        self.validate_request(request)?;
         collect_stream(&self.transport, request)
     }
 
@@ -64,6 +85,7 @@ impl<T: ChatTransport> Gateway<T> {
         request: &ChatRequest,
         sink: &mut dyn FnMut(StreamDelta) -> Result<(), LlmError>,
     ) -> Result<StreamAccumulator, LlmError> {
+        self.validate_request(request)?;
         stream_deltas(self.transport(), request, sink)
     }
 }
@@ -179,5 +201,34 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "lookup");
         assert_eq!(calls[0].arguments, serde_json::json!({"city": "Paris"}));
+    }
+
+    #[test]
+    fn model_policy_rejects_before_sending_a_request() {
+        let catalog = ModelCatalog::from_json_str(
+            r#"{"data":[{"id":"qoder-cn/hmodel","reasoning":true,"reasoning_levels":["low","high","max"]}]}"#,
+        )
+        .expect("catalog");
+        let transport = MockTransport::default();
+        let gateway = Gateway::new(transport).with_model_catalog(catalog);
+        let invalid = ChatRequest::new("qoder-cn/hmodel", vec![crate::wire::Message::user("hi")])
+            .with_reasoning_effort("xhigh");
+        let error = gateway.complete(&invalid).expect_err("invalid effort");
+        assert!(matches!(
+            error,
+            LlmError::UnsupportedReasoningEffort { level, .. } if level == "xhigh"
+        ));
+        assert_eq!(gateway.transport().request_count(), 0);
+    }
+
+    #[test]
+    fn empty_model_catalog_fails_closed_before_sending() {
+        let transport = MockTransport::default();
+        let gateway = Gateway::new(transport).with_model_catalog(ModelCatalog::new());
+        let error = gateway
+            .complete(&request())
+            .expect_err("catalog unavailable");
+        assert!(matches!(error, LlmError::ModelCatalogUnavailable));
+        assert_eq!(gateway.transport().request_count(), 0);
     }
 }

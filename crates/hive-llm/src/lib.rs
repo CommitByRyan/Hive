@@ -26,6 +26,7 @@ pub use gateway::Gateway;
 pub use retry::{FailureKind, RetryDecision, RetryPolicy};
 pub use sse::{SseEvent, SseParser};
 pub use transport::{collect_stream, ChatTransport, HttpResponse, MockResponse, MockTransport};
+pub use ureq_transport::load_model_catalog;
 pub use ureq_transport::UreqTransport;
 pub use wire::{
     ChatChunk, ChatRequest, ChatResponse, Choice, ChunkChoice, CompletionTokensDetails, Delta,

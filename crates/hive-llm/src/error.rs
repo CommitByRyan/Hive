@@ -60,6 +60,10 @@ pub enum LlmError {
     MissingToolName { call_index: usize },
     #[error("invalid response: {0}")]
     InvalidResponse(String),
+    #[error("model catalog is unavailable")]
+    ModelCatalogUnavailable,
+    #[error("model `{model}` does not support reasoning effort `{level}`")]
+    UnsupportedReasoningEffort { model: String, level: String },
     #[error("unknown model `{0}`")]
     UnknownModel(String),
     #[error("json error: {0}")]
@@ -111,6 +115,8 @@ impl LlmError {
             | Self::InvalidToolArguments { .. }
             | Self::MissingToolName { .. }
             | Self::InvalidResponse(_)
+            | Self::ModelCatalogUnavailable
+            | Self::UnsupportedReasoningEffort { .. }
             | Self::UnknownModel(_)
             | Self::Json(_) => FailureKind::InvalidResponse,
         }

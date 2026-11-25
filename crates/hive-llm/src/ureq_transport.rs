@@ -17,12 +17,23 @@ use ureq::http::Uri;
 use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{Connector, NextTimeout, RustlsConnector, TcpConnector};
 
+use crate::catalog::ModelCatalog;
 use crate::error::LlmError;
 use crate::sse::{SseEvent, SseParser};
 use crate::transport::{ChatTransport, HttpResponse};
 use crate::wire::ChatRequest;
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_MODELS_BODY_BYTES: u64 = 4 * 1024 * 1024;
+
+pub fn load_model_catalog(
+    base_url: impl Into<String>,
+    api_key: Option<String>,
+    timeout: Duration,
+) -> Result<ModelCatalog, LlmError> {
+    let transport = UreqTransport::for_base_url(base_url, api_key, timeout)?;
+    transport.load_model_catalog()
+}
 
 pub struct UreqTransport {
     base_url: String,
@@ -61,6 +72,48 @@ impl UreqTransport {
         &self.base_url
     }
 
+    pub fn for_base_url(
+        base_url: impl Into<String>,
+        api_key: Option<String>,
+        timeout: Duration,
+    ) -> Result<Self, LlmError> {
+        let base_url = base_url.into();
+        let uri = base_url.parse::<Uri>().map_err(|error| {
+            LlmError::InvalidResponse(format!("invalid model base URL: {error}"))
+        })?;
+        let scheme = uri
+            .scheme()
+            .ok_or_else(|| LlmError::InvalidResponse("model base URL has no scheme".to_owned()))?;
+        if !matches!(scheme.as_str(), "http" | "https") {
+            return Err(LlmError::InvalidResponse(
+                "model base URL must use http or https".to_owned(),
+            ));
+        }
+        let authority = uri.authority().ok_or_else(|| {
+            LlmError::InvalidResponse("model base URL has no authority".to_owned())
+        })?;
+        let host = authority
+            .host()
+            .strip_prefix('[')
+            .and_then(|suffix| suffix.strip_suffix(']'))
+            .unwrap_or_else(|| authority.host());
+        let port = authority.port_u16().or_else(|| match scheme.as_str() {
+            "https" => Some(443),
+            "http" => Some(80),
+            _ => None,
+        });
+        let port = port.ok_or_else(|| {
+            LlmError::InvalidResponse("model base URL has no explicit port".to_owned())
+        })?;
+        if uri.query().is_some() || base_url.contains('#') {
+            return Err(LlmError::InvalidResponse(
+                "model base URL must not contain a query or fragment".to_owned(),
+            ));
+        }
+        let network = NetworkPolicy::allow_exact_endpoint(host, port);
+        Ok(Self::new(base_url, api_key, timeout, network))
+    }
+
     fn endpoint(&self) -> String {
         format!("{}/chat/completions", self.base_url)
     }
@@ -75,6 +128,40 @@ impl UreqTransport {
             builder = builder.header("authorization", format!("Bearer {key}"));
         }
         builder.send(body).map_err(map_ureq_error)
+    }
+
+    pub fn load_model_catalog(&self) -> Result<ModelCatalog, LlmError> {
+        let mut builder = self
+            .agent
+            .get(format!("{}/models", self.base_url))
+            .header("accept", "application/json");
+        if let Some(key) = self.api_key.as_deref().filter(|key| !key.is_empty()) {
+            builder = builder.header("authorization", format!("Bearer {key}"));
+        }
+        let response = builder.call().map_err(map_ureq_error)?;
+        let status = response.status().as_u16();
+        let mut body = Vec::new();
+        response
+            .into_body()
+            .into_reader()
+            .take(MAX_MODELS_BODY_BYTES + 1)
+            .read_to_end(&mut body)
+            .map_err(|error| LlmError::Transport(error.to_string()))?;
+        if body.len() as u64 > MAX_MODELS_BODY_BYTES {
+            return Err(LlmError::InvalidResponse(
+                "models payload exceeds 4 MiB".to_owned(),
+            ));
+        }
+        if !(200..300).contains(&status) {
+            return Err(LlmError::api(status, &String::from_utf8_lossy(&body)));
+        }
+        let catalog = ModelCatalog::from_slice(&body)?;
+        if catalog.is_empty() {
+            return Err(LlmError::InvalidResponse(
+                "models payload contains no usable models".to_owned(),
+            ));
+        }
+        Ok(catalog)
     }
 }
 
@@ -383,6 +470,49 @@ mod tests {
         let response = transport.send(&request).expect("pinned egress");
         assert!(response.is_success());
         assert_eq!(response.text(), "ok");
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn loads_catalog_from_models_endpoint_with_extended_fields() {
+        let body = r#"{"object":"list","data":[{"id":"qoder-cn/hmodel","display_name":"HungerG","reasoning":true,"supported_reasoning_levels":[{"effort":"low"},{"effort":"high"},{"effort":"max"}],"supported_parameters":["tools","reasoning"]}]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (server_addr, handle) = loopback_server(response);
+        let catalog = load_model_catalog(
+            format!("http://127.0.0.1:{}/v1", server_addr.port()),
+            Some("test-key".to_owned()),
+            Duration::from_secs(10),
+        )
+        .expect("catalog loads");
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(
+            catalog
+                .require("qoder-cn/hmodel")
+                .expect("model")
+                .reasoning_levels,
+            vec!["low", "high", "max"]
+        );
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn catalog_loader_rejects_empty_models_payload() {
+        let body = r#"{"object":"list","data":[]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (server_addr, handle) = loopback_server(response);
+        let error = load_model_catalog(
+            format!("http://127.0.0.1:{}/v1", server_addr.port()),
+            None,
+            Duration::from_secs(10),
+        )
+        .expect_err("empty catalog");
+        assert!(matches!(error, LlmError::InvalidResponse(_)));
         handle.join().expect("server thread");
     }
 

@@ -28,6 +28,31 @@ fn default_function_kind() -> String {
     "function".to_owned()
 }
 
+#[derive(Deserialize, Serialize)]
+struct ReasoningRequest {
+    effort: String,
+}
+
+fn serialize_reasoning_effort<S>(effort: &Option<String>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    effort
+        .as_ref()
+        .map(|effort| ReasoningRequest {
+            effort: effort.clone(),
+        })
+        .serialize(serializer)
+}
+
+fn deserialize_reasoning_effort<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<ReasoningRequest>::deserialize(deserializer)
+        .map(|reasoning| reasoning.map(|reasoning| reasoning.effort))
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum Role {
     System,
@@ -343,6 +368,14 @@ pub struct ChatRequest {
     pub temperature: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f32>,
+    #[serde(
+        default,
+        rename = "reasoning",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_reasoning_effort",
+        deserialize_with = "deserialize_reasoning_effort"
+    )]
+    pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -369,6 +402,11 @@ impl ChatRequest {
 
     pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
         self.max_tokens = Some(max_tokens);
+        self
+    }
+
+    pub fn with_reasoning_effort(mut self, effort: impl Into<String>) -> Self {
+        self.reasoning_effort = Some(effort.into());
         self
     }
 
@@ -708,5 +746,25 @@ mod tests {
             encoded,
             r#"{"type":"function","function":{"name":"lookup"}}"#
         );
+    }
+
+    #[test]
+    fn reasoning_effort_serializes_as_magpie_reasoning_object() {
+        let request = ChatRequest::new("qoder-cn/hmodel", vec![]).with_reasoning_effort("max");
+        let encoded = serde_json::to_value(request).expect("serialize request");
+        assert_eq!(encoded["reasoning"], serde_json::json!({"effort": "max"}));
+        assert!(encoded.get("reasoning_effort").is_none());
+
+        let decoded: ChatRequest = serde_json::from_value(encoded).expect("deserialize request");
+        assert_eq!(decoded.reasoning_effort.as_deref(), Some("max"));
+    }
+
+    #[test]
+    fn omitted_reasoning_effort_stays_absent_from_json() {
+        let request = ChatRequest::new("qoder-cn/hmodel", vec![]);
+        let encoded = serde_json::to_value(request).expect("serialize request");
+        assert!(encoded.get("reasoning").is_none());
+        assert!(encoded.get("reasoning_effort").is_none());
+        assert!(encoded.get("effort").is_none());
     }
 }
