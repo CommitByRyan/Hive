@@ -11,10 +11,12 @@ use crate::wire::{ChatRequest, ChatResponse};
 /// It owns no runtime state and no events: callers (H04) map results onto
 /// Node/Turn state. The blocking sleep is a placeholder until the async
 /// cancellable adapter lands; tests use [`RetryPolicy::immediate`].
+/// A gateway without an explicit model catalog fails closed; callers must
+/// attach one with [`Gateway::with_model_catalog`].
 pub struct Gateway<T: ChatTransport> {
     transport: T,
     policy: RetryPolicy,
-    model_catalog: Option<ModelCatalog>,
+    model_catalog: ModelCatalog,
 }
 
 impl<T: ChatTransport> Gateway<T> {
@@ -22,7 +24,7 @@ impl<T: ChatTransport> Gateway<T> {
         Self {
             transport,
             policy: RetryPolicy::default(),
-            model_catalog: None,
+            model_catalog: ModelCatalog::new(),
         }
     }
 
@@ -30,7 +32,7 @@ impl<T: ChatTransport> Gateway<T> {
         Self {
             transport,
             policy,
-            model_catalog: None,
+            model_catalog: ModelCatalog::new(),
         }
     }
 
@@ -43,15 +45,12 @@ impl<T: ChatTransport> Gateway<T> {
     }
 
     pub fn with_model_catalog(mut self, catalog: ModelCatalog) -> Self {
-        self.model_catalog = Some(catalog);
+        self.model_catalog = catalog;
         self
     }
 
     pub fn validate_request(&self, request: &ChatRequest) -> Result<(), LlmError> {
-        match &self.model_catalog {
-            Some(catalog) => catalog.validate_request(request),
-            None => Ok(()),
-        }
+        self.model_catalog.validate_request(request)
     }
 
     pub fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, LlmError> {
@@ -114,6 +113,18 @@ mod tests {
         })
     }
 
+    fn catalog() -> ModelCatalog {
+        ModelCatalog::from_ids(["auto/auto"])
+    }
+
+    fn gateway<T: ChatTransport>(transport: T) -> Gateway<T> {
+        Gateway::new(transport).with_model_catalog(catalog())
+    }
+
+    fn gateway_with_policy<T: ChatTransport>(transport: T, policy: RetryPolicy) -> Gateway<T> {
+        Gateway::with_policy(transport, policy).with_model_catalog(catalog())
+    }
+
     #[test]
     fn retries_429_then_succeeds() {
         let transport = MockTransport::new(vec![
@@ -123,7 +134,7 @@ mod tests {
             ),
             MockResponse::json(200, &completion("ok")),
         ]);
-        let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(3));
+        let gateway = gateway_with_policy(transport, RetryPolicy::immediate(3));
         let response = gateway
             .complete(&request())
             .expect("second attempt succeeds");
@@ -139,7 +150,7 @@ mod tests {
             MockResponse::text(429, "{}"),
             MockResponse::text(429, "{}"),
         ]);
-        let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(3));
+        let gateway = gateway_with_policy(transport, RetryPolicy::immediate(3));
         let error = gateway.complete(&request()).expect_err("must give up");
         assert_eq!(error.status(), Some(429));
         assert_eq!(gateway.transport().request_count(), 4);
@@ -154,7 +165,7 @@ mod tests {
             ),
             MockResponse::json(200, &completion("should not be reached")),
         ]);
-        let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(3));
+        let gateway = gateway_with_policy(transport, RetryPolicy::immediate(3));
         let error = gateway.complete(&request()).expect_err("400 is terminal");
         assert_eq!(error.status(), Some(400));
         assert_eq!(gateway.transport().request_count(), 1);
@@ -166,7 +177,7 @@ mod tests {
         let transport = MockTransport::default();
         transport.push_failure(LlmError::Transport("connection reset".to_owned()));
         transport.push(MockResponse::json(200, &completion("recovered")));
-        let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(3));
+        let gateway = gateway_with_policy(transport, RetryPolicy::immediate(3));
         let response = gateway.complete(&request()).expect("retry succeeds");
         assert_eq!(response.text(), Some("recovered"));
         assert_eq!(gateway.transport().request_count(), 2);
@@ -186,7 +197,7 @@ mod tests {
             "data: [DONE]\n\n".to_owned(),
         ];
         let transport = MockTransport::new(vec![MockResponse::sse(chunks)]);
-        let gateway = Gateway::new(transport);
+        let gateway = gateway(transport);
         let accumulator = gateway.collect_stream(&request()).expect("stream parses");
         assert_eq!(accumulator.content(), "hello world");
         assert_eq!(
@@ -222,9 +233,9 @@ mod tests {
     }
 
     #[test]
-    fn empty_model_catalog_fails_closed_before_sending() {
+    fn unconfigured_model_catalog_fails_closed_before_sending() {
         let transport = MockTransport::default();
-        let gateway = Gateway::new(transport).with_model_catalog(ModelCatalog::new());
+        let gateway = Gateway::new(transport);
         let error = gateway
             .complete(&request())
             .expect_err("catalog unavailable");

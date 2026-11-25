@@ -8,7 +8,7 @@ use hive_agent::WorkerAgentExecutor;
 use hive_eval::{
     ScriptedResponse, ScriptedToolExecutor, ScriptedToolStep, ScriptedTransport, TempDir,
 };
-use hive_llm::{ChatRequest, Gateway, LlmError, Message, RetryPolicy};
+use hive_llm::{ChatRequest, ChatTransport, Gateway, LlmError, Message, ModelCatalog, RetryPolicy};
 use hive_runtime::{NodeSpec, Plan, PlanNode, ThreadedExecutor};
 use hive_store::Store;
 use hive_tools::{DenyApprovals, RecordingAuditSink, ToolCall, ToolContext, ToolDispatcher};
@@ -34,6 +34,11 @@ fn completion(text: &str) -> serde_json::Value {
 
 fn request() -> ChatRequest {
     ChatRequest::new("auto/eval", vec![Message::user("hi")])
+}
+
+fn gateway<T: ChatTransport>(transport: T) -> Gateway<T> {
+    Gateway::with_policy(transport, RetryPolicy::immediate(3))
+        .with_model_catalog(ModelCatalog::from_ids(["auto/eval"]))
 }
 
 fn create_mission_run(store: &mut Store) -> (MissionId, RunId) {
@@ -78,7 +83,7 @@ fn gateway_retries_429_bounded() {
         ScriptedResponse::status(429, "{}"),
         ScriptedResponse::status(429, "{}"),
     ]);
-    let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(3));
+    let gateway = gateway(transport);
     let error = gateway.complete(&request()).expect_err("must exhaust");
     assert_eq!(error.status(), Some(429));
     assert_eq!(gateway.transport().request_count(), 4);
@@ -100,7 +105,7 @@ fn model_5xx_fails_final_without_duplicate_node_failed() {
         ScriptedResponse::status(500, "{}"),
         ScriptedResponse::status(500, "{}"),
     ]);
-    let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(3));
+    let gateway = gateway(transport);
     let dispatcher = ToolDispatcher::with_default_root(dir.path()).expect("dispatcher");
     let cancel = CancellationToken::new();
     let factory = WorkerAgentExecutor::factory(Arc::new(dispatcher), Arc::new(gateway));
@@ -126,7 +131,7 @@ fn gateway_retries_timeout_then_succeeds() {
         ScriptedResponse::timeout(),
         ScriptedResponse::ok_json(&completion("recovered")),
     ]);
-    let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(3));
+    let gateway = gateway(transport);
     let response = gateway.complete(&request()).expect("recover after timeout");
     assert!(response.text().is_some());
     assert_eq!(gateway.transport().request_count(), 2);
@@ -140,7 +145,7 @@ fn gateway_timeout_exhausts_with_timeout_error() {
         ScriptedResponse::timeout(),
         ScriptedResponse::timeout(),
     ]);
-    let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(3));
+    let gateway = gateway(transport);
     let error = gateway.complete(&request()).expect_err("must exhaust");
     assert!(matches!(error, LlmError::Timeout));
     assert_eq!(gateway.transport().request_count(), 4);

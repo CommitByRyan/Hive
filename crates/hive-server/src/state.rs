@@ -273,4 +273,31 @@ mod tests {
         assert!(matches!(error, LlmError::ModelCatalogUnavailable));
         assert_eq!(gateway.transport().request_count(), 0);
     }
+
+    #[tokio::test]
+    async fn configured_catalog_rejects_xhigh_before_model_io() {
+        use hive_llm::{ChatRequest, LlmError, Message, MockTransport};
+
+        let catalog = ModelCatalog::from_json_str(
+            r#"{"data":[{"id":"qoder-cn/hmodel","reasoning_levels":["low","high","max"]}]}"#,
+        )
+        .expect("catalog");
+        let state = AppState::new(
+            Store::open_in_memory().expect("store"),
+            catalog,
+            "demo".to_owned(),
+            "127.0.0.1".to_owned(),
+            8765,
+        );
+        let transport = MockTransport::default();
+        let gateway = state.model_gateway(Gateway::new(transport));
+        let request = ChatRequest::new("qoder-cn/hmodel", vec![Message::user("hi")])
+            .with_reasoning_effort("xhigh");
+        let error = gateway.complete(&request).expect_err("unsupported effort");
+        assert!(matches!(
+            error,
+            LlmError::UnsupportedReasoningEffort { level, .. } if level == "xhigh"
+        ));
+        assert_eq!(gateway.transport().request_count(), 0);
+    }
 }

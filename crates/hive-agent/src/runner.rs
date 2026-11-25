@@ -1192,7 +1192,8 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use hive_llm::{
-        ChatTransport, HttpResponse, LlmError, MockResponse, MockTransport, RetryPolicy,
+        ChatTransport, Gateway, HttpResponse, LlmError, MockResponse, MockTransport, ModelCatalog,
+        RetryPolicy,
     };
     use hive_store::{
         AgentSessionRecord, BudgetDimension, BudgetLimits, MissionRecord, NewAgentSession,
@@ -1271,6 +1272,21 @@ mod tests {
             session,
             dir,
         }
+    }
+
+    fn mock_catalog() -> ModelCatalog {
+        ModelCatalog::from_json_str(
+            r#"{"data":[{"id":"mock-model","reasoning_levels":["low","high","max"]}]}"#,
+        )
+        .expect("mock catalog")
+    }
+
+    fn mock_gateway<T: ChatTransport>(transport: T) -> Gateway<T> {
+        Gateway::new(transport).with_model_catalog(mock_catalog())
+    }
+
+    fn mock_gateway_with_policy<T: ChatTransport>(transport: T, policy: RetryPolicy) -> Gateway<T> {
+        Gateway::with_policy(transport, policy).with_model_catalog(mock_catalog())
     }
 
     fn spec() -> AgentSpec {
@@ -1371,7 +1387,7 @@ mod tests {
                 Some(json!({"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8})),
             ),
         )]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
 
@@ -1435,7 +1451,7 @@ mod tests {
             200,
             &completion("the answer", None),
         )]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(fixture.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
         let with_effort = spec().with_reasoning_effort("max");
@@ -1500,7 +1516,7 @@ mod tests {
             ),
             MockResponse::json(200, &completion("the final answer", None)),
         ]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
 
@@ -1552,7 +1568,7 @@ mod tests {
                 Some(json!({"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8})),
             ),
         )]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
         let mut deltas = Vec::new();
@@ -1616,7 +1632,7 @@ mod tests {
                 Some(json!({"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8})),
             ),
         )]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
         {
@@ -1662,7 +1678,7 @@ mod tests {
             ),
             MockResponse::json(200, &completion("read it", None)),
         ]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
 
@@ -1704,7 +1720,7 @@ mod tests {
             ),
             MockResponse::json(200, &completion("recovered", None)),
         ]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
 
@@ -1741,7 +1757,7 @@ mod tests {
             ),
             MockResponse::json(200, &completion("never reached", None)),
         ]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         std::fs::write(f.dir.path().join("note.txt"), b"x").expect("note");
         let token = CancellationToken::new();
@@ -1805,7 +1821,7 @@ mod tests {
             ]),
             token: token.clone(),
         };
-        let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(0));
+        let gateway = mock_gateway_with_policy(transport, RetryPolicy::immediate(0));
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
 
         let outcome = {
@@ -1908,7 +1924,7 @@ mod tests {
             200,
             &completion("some answer", None),
         )]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
         {
@@ -1943,7 +1959,7 @@ mod tests {
             ),
             MockResponse::json(200, &completion("ok", None)),
         ]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
         let no_tools = AgentSpec::new("worker", "mock-model");
@@ -1971,7 +1987,7 @@ mod tests {
     fn turn_limit_zero_fails_without_calling_model() {
         let mut f = fixture("zero-turns");
         let transport = MockTransport::default();
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
         let zero = spec().with_max_turns(0);
@@ -2007,7 +2023,7 @@ mod tests {
             200,
             &tool_completion("fs.write", json!({"path": "out.txt", "content": "payload"})),
         )]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
         let write_spec = spec().with_tools(["fs.write".to_owned()]);
@@ -2208,7 +2224,7 @@ mod tests {
             200,
             &completion("delivered", None),
         )]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
 
@@ -2264,7 +2280,7 @@ mod tests {
             200,
             &completion("delivered", None),
         )]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
         let with_root = spec().with_workspace_root(f.dir.path().to_path_buf());
@@ -2298,7 +2314,7 @@ mod tests {
             200,
             &completion("delivered", None),
         )]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
 
@@ -2328,7 +2344,7 @@ mod tests {
             200,
             &completion("delivered", None),
         )]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
         let bad_spec = spec().with_workspace_root(bad);
@@ -2371,7 +2387,7 @@ mod tests {
         };
 
         let transport = MockTransport::default();
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
 
@@ -2424,7 +2440,7 @@ mod tests {
                 Some(json!({"prompt_tokens": 15, "completion_tokens": 5, "total_tokens": 20})),
             ),
         )]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
 
@@ -2493,7 +2509,7 @@ mod tests {
                 &tool_completion("fs.read", json!({"path": "note.txt"})),
             ),
         ]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(f.dir.path()).expect("dispatcher");
         let token = CancellationToken::new();
 

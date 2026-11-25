@@ -111,7 +111,7 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use hive_llm::{Gateway, LlmError, MockResponse, MockTransport};
+    use hive_llm::{ChatTransport, Gateway, LlmError, MockResponse, MockTransport, ModelCatalog};
     use hive_runtime::NodeSpec;
     use hive_store::Store;
     use hive_tools::ToolDispatcher;
@@ -119,6 +119,14 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn mock_gateway<T: ChatTransport>(transport: T) -> Gateway<T> {
+        let catalog = ModelCatalog::from_json_str(
+            r#"{"data":[{"id":"mock-model","reasoning_levels":["low","high","max"]}]}"#,
+        )
+        .expect("mock catalog");
+        Gateway::new(transport).with_model_catalog(catalog)
+    }
 
     fn completion(content: &str) -> serde_json::Value {
         json!({
@@ -250,7 +258,7 @@ mod tests {
         };
 
         let transport = MockTransport::new(vec![MockResponse::json(200, &completion("done"))]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(&dir).expect("dispatcher");
         let token = CancellationToken::new();
         let plan_node = PlanNode {
@@ -311,7 +319,7 @@ mod tests {
         };
 
         let transport = MockTransport::default();
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(&dir).expect("dispatcher");
         let token = CancellationToken::new();
         let plan_node = PlanNode {
@@ -375,7 +383,7 @@ mod tests {
         };
 
         let transport = MockTransport::new(vec![MockResponse::json(200, &completion("done"))]);
-        let gateway = Gateway::new(transport);
+        let gateway = mock_gateway(transport);
         let dispatcher = ToolDispatcher::with_default_root(&dir).expect("dispatcher");
         let token = CancellationToken::new();
         let plan_node = PlanNode {

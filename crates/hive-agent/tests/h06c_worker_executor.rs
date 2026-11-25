@@ -10,7 +10,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use hive_agent::WorkerAgentExecutor;
 use hive_llm::{
     ChatRequest, ChatTransport, Gateway, HttpResponse, LlmError, MockResponse, MockTransport,
-    RetryPolicy,
+    ModelCatalog, RetryPolicy,
 };
 use hive_runtime::{
     ExecOutcome, NodeExecutor, NodeSpec, Plan, PlanNode, RunSummary, ThreadedExecutor,
@@ -53,6 +53,15 @@ fn completion(content: &str) -> serde_json::Value {
             "message": {"role": "assistant", "content": content}
         }]
     })
+}
+
+fn mock_gateway<T: ChatTransport>(transport: T) -> Gateway<T> {
+    Gateway::new(transport).with_model_catalog(ModelCatalog::from_ids(["mock-model"]))
+}
+
+fn mock_gateway_with_policy<T: ChatTransport>(transport: T, policy: RetryPolicy) -> Gateway<T> {
+    Gateway::with_policy(transport, policy)
+        .with_model_catalog(ModelCatalog::from_ids(["mock-model"]))
 }
 
 fn node(id: NodeId, deps: &[NodeId], retry_budget: u32) -> PlanNode {
@@ -114,7 +123,7 @@ fn two_independent_nodes_succeed_in_parallel_with_distinct_handoffs_and_leases()
         MockResponse::json(200, &completion("done-a")),
         MockResponse::json(200, &completion("done-b")),
     ]);
-    let gateway = Gateway::new(transport);
+    let gateway = mock_gateway(transport);
     let dispatcher = ToolDispatcher::with_default_root(dir.path()).expect("dispatcher");
     let tokens: Arc<Mutex<HashMap<NodeId, LeaseToken>>> = Arc::default();
     let seen = Arc::clone(&tokens);
@@ -188,7 +197,7 @@ fn retryable_500_fails_once_then_succeeds_on_next_attempt() {
         MockResponse::text(500, r#"{"error":{"message":"boom"}}"#),
         MockResponse::json(200, &completion("recovered")),
     ]);
-    let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(0));
+    let gateway = mock_gateway_with_policy(transport, RetryPolicy::immediate(0));
     let dispatcher = ToolDispatcher::with_default_root(dir.path()).expect("dispatcher");
     let factory = WorkerAgentExecutor::factory(Arc::new(dispatcher), Arc::new(gateway));
 
@@ -244,7 +253,10 @@ fn cancelling_token_stops_worker_and_marks_node_cancelled() {
     let transport = BlockingTransport {
         release: Mutex::new(rx),
     };
-    let gateway = Arc::new(Gateway::with_policy(transport, RetryPolicy::immediate(0)));
+    let gateway = Arc::new(mock_gateway_with_policy(
+        transport,
+        RetryPolicy::immediate(0),
+    ));
     let dispatcher = Arc::new(ToolDispatcher::with_default_root(dir.path()).expect("dispatcher"));
     let cancel = CancellationToken::new();
 

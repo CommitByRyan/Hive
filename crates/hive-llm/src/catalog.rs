@@ -155,6 +155,23 @@ impl ModelCatalog {
         catalog
     }
 
+    /// Build an explicit catalog for fixed local routes and tests. Production
+    /// startup should load the real `/v1/models` payload instead.
+    pub fn from_ids<I, S>(ids: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut catalog = Self::new();
+        for id in ids {
+            catalog.insert(ModelEntry {
+                id: id.into(),
+                ..ModelEntry::default()
+            });
+        }
+        catalog
+    }
+
     /// Insert or replace a model. Entries without an `id` are ignored.
     pub fn insert(&mut self, entry: ModelEntry) -> bool {
         if entry.id.is_empty() {

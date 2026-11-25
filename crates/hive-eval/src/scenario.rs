@@ -5,7 +5,7 @@ use std::sync::{Arc, Barrier};
 use std::time::Instant;
 
 use hive_agent::WorkerAgentExecutor;
-use hive_llm::{Gateway, RetryPolicy};
+use hive_llm::{ChatTransport, Gateway, ModelCatalog, RetryPolicy};
 use hive_runtime::{
     install_plan, validate_plan, Action, ExecOutcome, NodeSpec, Plan, PlanNode, Scheduler,
     ThreadedExecutor,
@@ -78,6 +78,11 @@ fn node(id: NodeId, deps: Vec<NodeId>, role: &str, retry_budget: u32) -> PlanNod
     }
 }
 
+fn gateway<T: ChatTransport>(transport: T) -> Gateway<T> {
+    Gateway::with_policy(transport, RetryPolicy::immediate(3))
+        .with_model_catalog(ModelCatalog::from_ids(["auto/eval"]))
+}
+
 fn single_node_plan(
     mission_id: MissionId,
     run_id: RunId,
@@ -106,7 +111,7 @@ fn run_single(commit: &str, run_index: u32) -> RunRecord {
 
     let transport =
         ScriptedTransport::new(vec![ScriptedResponse::ok_json(&completion("single done"))]);
-    let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(3));
+    let gateway = gateway(transport);
     let dispatcher = ToolDispatcher::with_default_root(dir.path()).expect("dispatcher");
     let cancel = CancellationToken::new();
     let factory = WorkerAgentExecutor::factory(Arc::new(dispatcher), Arc::new(gateway));
@@ -219,7 +224,7 @@ fn run_handoff(commit: &str, run_index: u32) -> RunRecord {
         ScriptedResponse::ok_json(&completion("writer summary")),
         ScriptedResponse::ok_json(&completion("critic summary")),
     ]);
-    let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(3));
+    let gateway = gateway(transport);
     let dispatcher = ToolDispatcher::with_default_root(dir.path()).expect("dispatcher");
     let cancel = CancellationToken::new();
     let factory = WorkerAgentExecutor::factory(Arc::new(dispatcher), Arc::new(gateway));
@@ -275,7 +280,7 @@ fn run_retry(commit: &str, run_index: u32) -> RunRecord {
         ScriptedResponse::status(500, "{}"),
         ScriptedResponse::ok_json(&completion("recovered")),
     ]);
-    let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(3));
+    let gateway = gateway(transport);
     let dispatcher = ToolDispatcher::with_default_root(dir.path()).expect("dispatcher");
     let cancel = CancellationToken::new();
     let factory = WorkerAgentExecutor::factory(Arc::new(dispatcher), Arc::new(gateway));
@@ -353,7 +358,7 @@ fn run_budget(commit: &str, run_index: u32) -> RunRecord {
     let transport = ScriptedTransport::new(vec![ScriptedResponse::ok_json(
         &completion_with_usage("way over the hard limit", 8, 8, 16),
     )]);
-    let gateway = Gateway::with_policy(transport, RetryPolicy::immediate(3));
+    let gateway = gateway(transport);
     let dispatcher = ToolDispatcher::with_default_root(dir.path()).expect("dispatcher");
     let cancel = CancellationToken::new();
     let factory = WorkerAgentExecutor::factory(Arc::new(dispatcher), Arc::new(gateway));
