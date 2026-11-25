@@ -13,10 +13,10 @@ W0（F00 契约 + B01 transcript/模型目录）、W1 B02、W2 B03 均已合并�
 ## 1. 当前基线
 
 - 仓库：`D:\Downloads\24096\Documents\AAA_codex_code\Hive`
-- HEAD：`378dce8`（B03 合并后；白板提交随后补记）
+- HEAD：`378dce8`（B03 合并后的代码基线）+ 后续 `docs/desktop` 编排提交；以 `git log -1` 为准。
 - Rust workspace + HTTP/SSE + 极简 Web 控制台；SQLite schema V7（B01 已加 `agent_messages`），事件 schema V1，Handoff schema V1。
 - 远端 `origin=https://github.com/CommitByRyan/Hive.git`；`origin/main=38a7fa5`（0.1.2 已推送）。
-- main 领先 `origin/main` 18 个提交（W0/W1/W2 实现与 `docs/desktop/` 编排、PROTOCOL 收口），未 push。
+- main 领先 `origin/main` 22 个提交（W0/W1/W2 实现与 `docs/desktop/` 编排、PROTOCOL 收口），未 push。
 - 本机 Magpie 网关 `http://127.0.0.1:3425/v1`；`auto/*` 组 9 个模型，`workbuddy/*`/`workbuddy-ai/*`/`qoder-cn/*` 为固定路由备选。
 
 ## 2. 后端缺口（桌面必须补齐，不假设已有）
