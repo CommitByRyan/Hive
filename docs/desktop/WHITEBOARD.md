@@ -33,7 +33,7 @@ W0 只开两个对话：F00 前端契约 + B01 transcript/模型目录；B02 等
 |---|---|---|---|---|---|
 | F00 | 前端契约（只写文档） | `docs/desktop/FRONTEND_CONTRACT.md` | `auto/deepseek-v4-pro` xhigh | 读 PROTOCOL/ARCHITECTURE/state | W0 |
 | B01 | transcript + 模型目录 | `crates/hive-store`、`crates/hive-server`、ADR 0007 | `auto/deepseek-v4-pro` xhigh | 无（独立 worktree） | W0 |
-| B02 | 实时流/控制面（不含 diff） | `hive-llm` 增量、`hive-server` 路由/SSE/state、`hive-runtime` 控制；H00 条件批准追加 `hive-store`（pause/resume/cancel 事务 + 审批参数查询，不改 schema/迁移/transcript 读语义）与 `hive-types`（`mission.paused`/`mission.resumed` EventKind）、老 Web 控制台命名事件；agent.delta、pause/resume/cancel/retry/abort、approval 完整参数；ADR 0008 + 事务测试 | `auto/deepseek-v4-pro` xhigh | B01 合并后 | W1 |
+| B02 | 实时流/控制面（不含 diff） | `hive-llm` 增量、`hive-server` 路由/SSE/state、`hive-runtime` 控制；H00 条件批准追加 `hive-store`（pause/resume/cancel 事务 + 审批参数查询，不改 schema/迁移/transcript 读语义）与 `hive-types`（`mission.paused`/`mission.resumed` EventKind）、老 Web 控制台命名事件；agent.delta、pause/resume/cancel/retry/abort、approval 完整参数；ADR 0008 + 事务测试；EventKind JSON `kind` 统一 dotted、反序列化兼容旧 snake_case、加回归测试 | `auto/deepseek-v4-pro` xhigh | B01 合并后 | W1 |
 | B03 | Tauri 后端集成 | `hive-server`（origin/port/token/sidecar）、`main.rs` | `auto/deepseek-v4.1-flash` high | B02 合并后（共享 `lib.rs`/`state.rs`） | W2 |
 | B04 | Review 后端 | worktree 列表/状态、diff、merge preview/apply、approval diff 上下文 | `auto/deepseek-v4-pro` xhigh | B03 合并后 | W3 |
 | F01 | Tauri 壳 | 新建 `desktop/`（Tauri 2 + React 19 + TS + IPC） | `auto/glm-5.3` high | F00（契约）、B03（联调） | W1 |
@@ -139,6 +139,7 @@ B01+B02+B03+B04 ──> A01
 | B02 若实测过宽 | 允许 W1 中途拆 B02a/B02b，但先报 H00 | H00-D |
 | B02 与 B03 都改 `hive-server` 的 `lib.rs`/`state.rs` | 原拆分把 B02/B03 同波并行会写冲突，已改为 B02→B03 串行 | H00-D |
 | B02 条件扩展 `hive-store`/`hive-types` | H00 条件批准：仅追加事务/查询与 EventKind，不改 schema/迁移/transcript 读语义；需 ADR 0008 + 事务测试 | H00 已批，B02 执行 |
+| EventKind JSON `kind` 现状 snake_case（如 `mission_paused`），而 SSE event 行/DB kind 列/前端契约要求 dotted（`mission.paused`） | H00 批准 B02 修：序列化统一 dotted、反序列化兼容旧 snake_case、加回归测试、ADR 0008 记录 | H00 已批，B02 执行 |
 | Tauri Windows 原生构建缺 MSVC（只有 stable-x86_64-pc-windows-gnu，cl.exe/link.exe 未找到） | F01/B03 若触及原生构建，先报阻塞并等授权 | H00/用户授权 |
 | npm install 需先报批 | 前端 F0x 装依赖前先问 | H00/用户授权 |
 | F01 未创建（blocked-on-user） | 等用户对 npm install / MSVC Build Tools 明确授权后再开 | 用户 |
