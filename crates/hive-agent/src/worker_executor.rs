@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use hive_llm::{ChatTransport, Gateway};
-use hive_runtime::{ExecOutcome, NodeExecutor, PlanNode};
+use hive_runtime::{AgentDelta, ExecOutcome, NodeExecutor, PlanNode};
 use hive_store::{LeaseGuard, Store};
 use hive_tools::ToolDispatcher;
 use hive_types::CancellationToken;
@@ -28,6 +28,7 @@ pub struct WorkerAgentExecutor<T: ChatTransport> {
     store: Store,
     tools: Arc<ToolDispatcher>,
     gateway: Arc<Gateway<T>>,
+    delta_sink: Option<Arc<dyn Fn(AgentDelta) + Send + Sync>>,
 }
 
 impl<T: ChatTransport> WorkerAgentExecutor<T> {
@@ -36,7 +37,13 @@ impl<T: ChatTransport> WorkerAgentExecutor<T> {
             store,
             tools,
             gateway,
+            delta_sink: None,
         }
+    }
+
+    pub fn with_delta_sink(mut self, sink: impl Fn(AgentDelta) + Send + Sync + 'static) -> Self {
+        self.delta_sink = Some(Arc::new(sink));
+        self
     }
 
     /// Build from owned parts, wrapping the shared dispatcher and gateway in
@@ -54,6 +61,18 @@ impl<T: ChatTransport> WorkerAgentExecutor<T> {
     ) -> impl FnMut(Store) -> Self {
         move |store| Self::new(store, Arc::clone(&tools), Arc::clone(&gateway))
     }
+
+    pub fn factory_with_sink(
+        tools: Arc<ToolDispatcher>,
+        gateway: Arc<Gateway<T>>,
+        sink: Arc<dyn Fn(AgentDelta) + Send + Sync>,
+    ) -> impl FnMut(Store) -> Self {
+        move |store| {
+            let sink = Arc::clone(&sink);
+            Self::new(store, Arc::clone(&tools), Arc::clone(&gateway))
+                .with_delta_sink(move |delta| sink(delta))
+        }
+    }
 }
 
 impl<T: ChatTransport> NodeExecutor for WorkerAgentExecutor<T> {
@@ -63,8 +82,28 @@ impl<T: ChatTransport> NodeExecutor for WorkerAgentExecutor<T> {
         lease: &LeaseGuard,
         cancel: &CancellationToken,
     ) -> ExecOutcome {
-        let mut runner =
-            AgentRunner::new(&mut self.store, self.tools.as_ref(), self.gateway.as_ref());
-        map_outcome(runner.run_for(node, lease, cancel))
+        let outcome = {
+            let mut runner =
+                AgentRunner::new(&mut self.store, self.tools.as_ref(), self.gateway.as_ref());
+            if let Some(sink) = self.delta_sink.clone() {
+                runner = runner.with_delta_sink(move |delta| sink(delta));
+            }
+            runner.run_for(node, lease, cancel)
+        };
+        if matches!(
+            outcome,
+            Err(crate::AgentError::Store(
+                hive_store::StoreError::StaleExecution
+            ))
+        ) && self
+            .store
+            .get_node(node.node_id)
+            .ok()
+            .flatten()
+            .is_some_and(|record| record.state == hive_types::NodeState::Cancelled)
+        {
+            return ExecOutcome::Cancelled;
+        }
+        map_outcome(outcome)
     }
 }

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hive_store::Store;
 use hive_types::{CancellationToken, NodeId, NodeState};
@@ -42,6 +43,62 @@ impl ThreadedExecutor {
         plan: &Plan,
         max_parallel: usize,
         cancel: &CancellationToken,
+        make_executor: F,
+    ) -> Result<RunSummary, RuntimeError>
+    where
+        E: NodeExecutor + Send,
+        F: FnMut(Store) -> E,
+    {
+        Self::run_fresh(db_path, plan, max_parallel, cancel, make_executor)
+    }
+
+    /// Install a fresh Plan before executing it.
+    pub fn run_fresh<E, F>(
+        db_path: &Path,
+        plan: &Plan,
+        max_parallel: usize,
+        cancel: &CancellationToken,
+        make_executor: F,
+    ) -> Result<RunSummary, RuntimeError>
+    where
+        E: NodeExecutor + Send,
+        F: FnMut(Store) -> E,
+    {
+        let mut store = Store::open(db_path)?;
+        install_plan(&mut store, plan, SystemClock.now_ms())?;
+        drop(store);
+        Self::run_installed(db_path, plan, max_parallel, cancel, make_executor)
+    }
+
+    /// Execute a Plan whose event and Nodes are already persisted.
+    pub fn run_installed<E, F>(
+        db_path: &Path,
+        plan: &Plan,
+        max_parallel: usize,
+        cancel: &CancellationToken,
+        make_executor: F,
+    ) -> Result<RunSummary, RuntimeError>
+    where
+        E: NodeExecutor + Send,
+        F: FnMut(Store) -> E,
+    {
+        Self::run_with_control(
+            db_path,
+            plan,
+            max_parallel,
+            cancel,
+            &|| false,
+            make_executor,
+        )
+    }
+
+    /// Execute with a cooperative pause check before each scheduling batch.
+    pub fn run_with_control<E, F>(
+        db_path: &Path,
+        plan: &Plan,
+        max_parallel: usize,
+        cancel: &CancellationToken,
+        paused: &dyn Fn() -> bool,
         mut make_executor: F,
     ) -> Result<RunSummary, RuntimeError>
     where
@@ -49,8 +106,7 @@ impl ThreadedExecutor {
         F: FnMut(Store) -> E,
     {
         let topology = crate::plan::validate_plan(plan)?;
-        let mut store = Store::open(db_path)?;
-        install_plan(&mut store, plan, SystemClock.now_ms())?;
+        let store = Store::open(db_path)?;
         let mut scheduler = Scheduler::new(topology.clone(), max_parallel, cancel.clone(), store)?;
 
         let nodes: Arc<HashMap<NodeId, PlanNode>> = Arc::new(
@@ -64,6 +120,25 @@ impl ThreadedExecutor {
 
         let run = std::thread::scope(|scope| -> Result<(), RuntimeError> {
             loop {
+                if cancel.is_cancelled() {
+                    let previously_cancelled = topology
+                        .order()
+                        .iter()
+                        .filter(|node_id| scheduler.node_state(**node_id) == NodeState::Cancelled)
+                        .count();
+                    scheduler.cancel()?;
+                    let cancelled = topology
+                        .order()
+                        .iter()
+                        .filter(|node_id| scheduler.node_state(**node_id) == NodeState::Cancelled)
+                        .count();
+                    summary.cancelled += cancelled.saturating_sub(previously_cancelled);
+                    break;
+                }
+                if paused() {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
                 let mut starts = Vec::new();
                 let mut halted = false;
                 for action in scheduler.next_actions() {

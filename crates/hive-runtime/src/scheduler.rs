@@ -27,6 +27,7 @@ fn is_budget_exceeded(reason: &str) -> bool {
 pub trait StoreLike {
     fn append_event(&mut self, event: &EventInput) -> StoreResult<EventEnvelope>;
     fn get_node(&self, node_id: NodeId) -> StoreResult<Option<NodeRecord>>;
+    fn latest_started_attempt(&self, node_id: NodeId) -> StoreResult<Option<u32>>;
     fn create_node(
         &mut self,
         node_id: NodeId,
@@ -94,6 +95,10 @@ impl StoreLike for Store {
 
     fn get_node(&self, node_id: NodeId) -> StoreResult<Option<NodeRecord>> {
         Store::get_node(self, node_id)
+    }
+
+    fn latest_started_attempt(&self, node_id: NodeId) -> StoreResult<Option<u32>> {
+        Store::latest_started_attempt(self, node_id)
     }
 
     fn create_node(
@@ -210,6 +215,7 @@ enum Phase {
     Offered,
     Leased,
     Running,
+    WaitingApproval,
     NeedsRecovery,
     Succeeded,
     FailedFinal,
@@ -249,12 +255,35 @@ impl<S: StoreLike> Scheduler<S> {
         let mut phases = HashMap::with_capacity(topology.order().len());
         let mut attempts = HashMap::with_capacity(topology.order().len());
         for node_id in topology.order() {
-            phases.insert(*node_id, Phase::Pending);
-            attempts.insert(*node_id, 1);
+            let record = store.get_node(*node_id)?.ok_or_else(|| {
+                RuntimeError::Store(StoreError::NotFound(format!("node {node_id}")))
+            })?;
+            let phase = match record.state {
+                NodeState::Pending => Phase::Pending,
+                NodeState::Ready | NodeState::RetryReady => Phase::Ready,
+                NodeState::Leased if record.lease_token.is_none() => Phase::Ready,
+                NodeState::Leased | NodeState::Running => Phase::NeedsRecovery,
+                NodeState::WaitingApproval => Phase::WaitingApproval,
+                NodeState::NeedsRecovery => Phase::NeedsRecovery,
+                NodeState::Succeeded => Phase::Succeeded,
+                NodeState::Failed | NodeState::FailedFinal => Phase::FailedFinal,
+                NodeState::Cancelled => Phase::Cancelled,
+                NodeState::Skipped => Phase::Skipped,
+            };
+            let next_attempt = if matches!(phase, Phase::Ready) {
+                match store.latest_started_attempt(*node_id)? {
+                    Some(attempt) => attempt.saturating_add(1),
+                    None => 1,
+                }
+            } else {
+                record.attempt_no.get()
+            };
+            phases.insert(*node_id, phase);
+            attempts.insert(*node_id, next_attempt);
         }
 
         let mut scheduler = Self {
-            topology,
+            topology: topology.clone(),
             max_parallel,
             cancel,
             store,
@@ -265,15 +294,24 @@ impl<S: StoreLike> Scheduler<S> {
             clock: Box::new(SystemClock),
         };
 
-        let initial: Vec<NodeId> = scheduler
-            .topology
-            .order()
-            .iter()
-            .copied()
-            .filter(|node_id| scheduler.topology.deps_of(*node_id).is_empty())
-            .collect();
-        for node_id in initial {
-            scheduler.mark_ready(node_id)?;
+        for node_id in topology.order().iter().copied().collect::<Vec<_>>() {
+            if scheduler.phases.get(&node_id) != Some(&Phase::Pending) {
+                continue;
+            }
+            let deps = scheduler.topology.deps_of(node_id);
+            if deps
+                .iter()
+                .all(|dep| scheduler.phases[dep] == Phase::Succeeded)
+            {
+                scheduler.mark_ready(node_id)?;
+            } else if deps.iter().any(|dep| {
+                matches!(
+                    scheduler.phases[dep],
+                    Phase::FailedFinal | Phase::Cancelled | Phase::Skipped
+                )
+            }) {
+                scheduler.skip_node(node_id)?;
+            }
         }
         Ok(scheduler)
     }
@@ -441,7 +479,13 @@ impl<S: StoreLike> Scheduler<S> {
             .ok_or_else(|| RuntimeError::Store(StoreError::NotFound(format!("node {node_id}"))))?;
 
         if persisted.state.is_terminal() {
-            return self.propagate_terminal(node_id, outcome);
+            return self.propagate_terminal(node_id, persisted.state);
+        }
+
+        if persisted.state == NodeState::WaitingApproval {
+            self.guards.remove(&node_id);
+            self.phases.insert(node_id, Phase::WaitingApproval);
+            return Ok(());
         }
 
         if persisted.state == NodeState::Failed {
@@ -518,22 +562,27 @@ impl<S: StoreLike> Scheduler<S> {
     fn propagate_terminal(
         &mut self,
         node_id: NodeId,
-        outcome: ExecOutcome,
+        persisted: NodeState,
     ) -> Result<(), RuntimeError> {
-        let attempt = self.attempts[&node_id];
         self.guards.remove(&node_id);
-        match outcome {
-            ExecOutcome::Succeeded { .. } => {
+        match persisted {
+            NodeState::Succeeded => {
                 self.phases.insert(node_id, Phase::Succeeded);
                 self.unblock_dependents(node_id)?;
             }
-            ExecOutcome::Failed { retryable, .. } => {
-                self.handle_failure(node_id, attempt, retryable)?;
+            NodeState::FailedFinal => {
+                self.phases.insert(node_id, Phase::FailedFinal);
+                self.skip_downstream(node_id)?;
             }
-            ExecOutcome::Cancelled => {
+            NodeState::Cancelled => {
                 self.phases.insert(node_id, Phase::Cancelled);
                 self.skip_downstream(node_id)?;
             }
+            NodeState::Skipped => {
+                self.phases.insert(node_id, Phase::Skipped);
+                self.skip_downstream(node_id)?;
+            }
+            _ => return Err(RuntimeError::NodeOutcomeMismatch(node_id)),
         }
         Ok(())
     }
@@ -586,6 +635,23 @@ impl<S: StoreLike> Scheduler<S> {
             .map(|(id, phase)| (*id, *phase))
             .collect();
         for (node_id, phase) in snapshot {
+            let persisted = self.store.get_node(node_id)?.ok_or_else(|| {
+                RuntimeError::Store(StoreError::NotFound(format!("node {node_id}")))
+            })?;
+            if persisted.state.is_terminal() {
+                self.guards.remove(&node_id);
+                self.phases.insert(
+                    node_id,
+                    match persisted.state {
+                        NodeState::Succeeded => Phase::Succeeded,
+                        NodeState::FailedFinal => Phase::FailedFinal,
+                        NodeState::Cancelled => Phase::Cancelled,
+                        NodeState::Skipped => Phase::Skipped,
+                        _ => unreachable!("terminal state checked above"),
+                    },
+                );
+                continue;
+            }
             match phase {
                 Phase::Running | Phase::Leased => {
                     if let Some(guard) = self.guards.remove(&node_id) {
@@ -602,7 +668,11 @@ impl<S: StoreLike> Scheduler<S> {
                         self.phases.insert(node_id, Phase::Cancelled);
                     }
                 }
-                Phase::Ready | Phase::Offered | Phase::Pending | Phase::NeedsRecovery => {
+                Phase::Ready
+                | Phase::Offered
+                | Phase::Pending
+                | Phase::WaitingApproval
+                | Phase::NeedsRecovery => {
                     let attempt = self.attempts[&node_id];
                     let event =
                         self.node_event(node_id, attempt, EventKind::NodeCancelled, json!({}));
@@ -636,6 +706,7 @@ impl<S: StoreLike> Scheduler<S> {
             Phase::Ready | Phase::Offered => NodeState::Ready,
             Phase::Leased => NodeState::Leased,
             Phase::Running => NodeState::Running,
+            Phase::WaitingApproval => NodeState::WaitingApproval,
             Phase::NeedsRecovery => NodeState::NeedsRecovery,
             Phase::Succeeded => NodeState::Succeeded,
             Phase::FailedFinal => NodeState::FailedFinal,
@@ -700,6 +771,27 @@ impl<S: StoreLike> Scheduler<S> {
     }
 
     fn skip_node(&mut self, node_id: NodeId) -> Result<(), RuntimeError> {
+        let persisted = self
+            .store
+            .get_node(node_id)?
+            .ok_or_else(|| RuntimeError::Store(StoreError::NotFound(format!("node {node_id}"))))?;
+        if persisted.state.is_terminal() {
+            let phase = match persisted.state {
+                NodeState::Succeeded => Phase::Succeeded,
+                NodeState::FailedFinal => Phase::FailedFinal,
+                NodeState::Cancelled => Phase::Cancelled,
+                NodeState::Skipped => Phase::Skipped,
+                _ => unreachable!("terminal state checked above"),
+            };
+            self.guards.remove(&node_id);
+            self.phases.insert(node_id, phase);
+            if !matches!(persisted.state, NodeState::Succeeded) {
+                for dependent in self.topology.dependents_of(node_id).to_vec() {
+                    self.skip_node(dependent)?;
+                }
+            }
+            return Ok(());
+        }
         match self.phases.get(&node_id).copied() {
             Some(Phase::Pending) => {
                 let attempt = self.attempts[&node_id];
