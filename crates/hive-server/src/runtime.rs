@@ -194,13 +194,10 @@ fn execute_run(
         .into_iter()
         .filter(|event| event.mission_id == mission_id)
         .collect::<Vec<_>>();
-    let plan_event = events
-        .iter()
-        .rev()
-        .find(|event| {
-            event.run_id == Some(run_id)
-                && matches!(event.kind, EventKind::PlanCreated | EventKind::PlanRevised)
-        });
+    let plan_event = events.iter().rev().find(|event| {
+        event.run_id == Some(run_id)
+            && matches!(event.kind, EventKind::PlanCreated | EventKind::PlanRevised)
+    });
     let plan = if let Some(event) = plan_event {
         match plan_from_payload(mission_id, run_id, &event.payload) {
             Ok(plan) => Some(plan),
