@@ -33,8 +33,8 @@ W0 只开两个对话：F00 前端契约 + B01 transcript/模型目录；B02 等
 | F00 | 前端契约（只写文档） | `docs/desktop/FRONTEND_CONTRACT.md` | `auto/deepseek-v4-pro` xhigh | 读 PROTOCOL/ARCHITECTURE/state | W0 |
 | B01 | transcript + 模型目录 | `crates/hive-store`、`crates/hive-server`、ADR 0007 | `auto/deepseek-v4-pro` xhigh | 无（独立 worktree） | W0 |
 | B02 | 实时流/控制面 | `hive-llm` 增量、`hive-server` 路由/SSE/state、`hive-runtime` 控制 | `auto/deepseek-v4-pro` high | B01 合并后 | W1 |
-| B03 | Tauri 后端集成 | `hive-server`（origin/port/token/sidecar）、`main.rs` | `auto/deepseek-v4.1-flash` high | F00 契约冻结 | W1 |
-| F01 | Tauri 壳 | 新建 `desktop/`（Tauri 2 + React 19 + TS + IPC） | `auto/glm-5.3` high | F00、B03 | W1 |
+| B03 | Tauri 后端集成 | `hive-server`（origin/port/token/sidecar）、`main.rs` | `auto/deepseek-v4.1-flash` high | B02 合并后（共享 `lib.rs`/`state.rs`） | W2 |
+| F01 | Tauri 壳 | 新建 `desktop/`（Tauri 2 + React 19 + TS + IPC） | `auto/glm-5.3` high | F00（契约）、B03（联调） | W1 |
 | F02 | 设计系统 | `desktop/src/design/`（token、组件、布局） | `auto/glm-5.3` high | F00 | W2 |
 | F03 | 数据层 | `desktop/src/data/`（API client、SSE 重连、状态） | `auto/deepseek-v4.1-flash` high | F00、B02 | W2 |
 | F04 | Mission 时间线（Thread） | `desktop/src/views/thread/` | `auto/glm-5.3` high | F02、F03 | W3 |
@@ -54,6 +54,7 @@ F00 ─┬─> B02 ──> F03 ─┬─> F04
      ├─> F02 ──> F04/F05/F06/F07
      └─> F07
 B01 ──> B02（路由合并后再开）
+B01 ──> B02 ──> B03（共享 hive-server lib.rs/state.rs，串行）
 B01 ──> F07（模型目录）
 B01+B02+B03 ──> A01
 ```
@@ -80,8 +81,8 @@ B01+B02+B03 ──> A01
 | 波次 | 对话 | 并行方式 |
 |---|---|---|
 | W0 | F00 + B01 | F00 main 单文件产出；B01 独立 worktree |
-| W1 | B02 + B03 + F01 | B02 单写者（后端）；B03/F01 与 B02 无文件重叠可并行 |
-| W2 | F02 + F03 | 双前端写者，目录不重叠 |
+| W1 | B02 + F01 | B02 后端单写者（hive-server/hive-llm/hive-runtime）；F01 前端新目录 `desktop/`，与 B02 无重叠 |
+| W2 | B03 + F02 + F03 | B03 后端单写者（等 B02 合并）；F02/F03 前端目录不重叠 |
 | W3 | F04 + F05 | 双前端写者 |
 | W4 | F06 + F07 | 双前端写者 |
 | W5 | F08 | 单写者（打包整合） |
@@ -126,3 +127,4 @@ B01+B02+B03 ──> A01
 | F00 与 B01 并行时的接口形状 | B01 按本白板 §2 已指定的最小端点实现；F00 补全契约；偏差由 H00-D 收敛 | H00-D |
 | `GET /api/models` 是否暴露 pricing/native_endpoints | 本地控制台元数据；是否脱敏由 F00 契约定 | F00/H00-D |
 | B02 控制面含 worktree/diff/merge，可能过宽 | 若 B02 过重，拆出 `B02b worktree/diff/merge HTTP` 串行 | H00-D |
+| B02 与 B03 都改 `hive-server` 的 `lib.rs`/`state.rs` | 原拆分把 B02/B03 同波并行会写冲突，已改为 B02→B03 串行 | H00-D |
