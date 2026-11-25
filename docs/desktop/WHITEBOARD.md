@@ -114,13 +114,14 @@ B01+B02+B03+B04 ──> A01
 
 ## 9. 活跃工作（W0）
 
-| 对话 | threadId | 模型 | 范围 | 状态 |
-|---|---|---|---|---|
-| F00 前端契约 | `01a210fe-7f5d-7a93-9a35-687ac9ac584d` | `auto/deepseek-v4-pro` xhigh | 只写 `docs/desktop/FRONTEND_CONTRACT.md`（main 工作区） | 已创建，进行中 |
-| B01 transcript/模型目录 | `01a210fe-b417-78f3-89c8-3bcdf43e4509` | `auto/deepseek-v4-pro` xhigh | `hive-store` V7 `agent_messages` + transcript 读模型；`hive-server` `GET /api/missions/{id}/transcript` + `GET /api/models`；ADR 0007 | 已创建，进行中 |
+| 对话 | threadId | 模型 | 范围 | commit | 状态 |
+|---|---|---|---|---|---|
+| F00 前端契约 | `01a210fe-7f5d-7a93-9a35-687ac9ac584d` | `auto/deepseek-v4-pro` xhigh | 只写 `docs/desktop/FRONTEND_CONTRACT.md`（main 工作区） | `081642d` | done, merged |
+| B01 transcript/模型目录 | `01a210fe-b417-78f3-89c8-3bcdf43e4509` | `auto/deepseek-v4-pro` xhigh | `hive-store` V7 `agent_messages` + transcript 读模型；`hive-server` `GET /api/missions/{id}/transcript` + `GET /api/models`；ADR 0007 | worktree `2cdccc2` → main `f42e9b3` | done, merged |
 
 - B01 worktree：`C:\Users\24096\.codex\worktrees\dbfe\Hive`（detached HEAD，基线 `5efd2bd`）。
 - W0 派发基线 commit：`5efd2bd`（docs/desktop 白板与编排手册）。
+- W0 合并后 main：`f42e9b3`；`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored（hive-llm Magpie smoke）。
 
 ## 10. 阻塞与决策
 
@@ -134,6 +135,8 @@ B01+B02+B03+B04 ──> A01
 | B02 与 B03 都改 `hive-server` 的 `lib.rs`/`state.rs` | 原拆分把 B02/B03 同波并行会写冲突，已改为 B02→B03 串行 | H00-D |
 | Tauri Windows 原生构建缺 MSVC（只有 stable-x86_64-pc-windows-gnu，cl.exe/link.exe 未找到） | F01/B03 若触及原生构建，先报阻塞并等授权 | H00/用户授权 |
 | npm install 需先报批 | 前端 F0x 装依赖前先问 | H00/用户授权 |
+| `docs/PROTOCOL.md` §10 需补 V7 行（B01 已写 ADR 0007，未碰 PROTOCOL） | 仍待 H00 收口 | H00 |
+| transcript 响应多一个 `next_turn_offset` 附加字段（§4.2 未列，F03 可忽略或使用） | 良性附加，是否要求移除由 H00 定 | H00 |
 
 ## 11. H00 裁决（2026-11-25，已生效）
 
