@@ -110,7 +110,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 
 - 总编排副对话（H00-D）自 2026-11-25 起改用 `auto/deepseek-v4.1-flash` high 做轻量盯盘；B02 已完成，实际模型保留历史记录。
 - 契约/深水区（自 2026-11-25 晚）：`auto/deepseek-v4-pro` xhigh（实测最高档）；不再新派 HungerG
-- `auto/deepseek-v4-pro` 不再用于新派发；只保留历史完成记录，不篡改当时实际模型
+- 历史完成记录中的实际模型不改写；B05 当前轮由 HungerG 启动、后续轮次已切 V4 Pro xhigh
 - 工具型实现/壳/打包：`auto/deepseek-v4.1-flash` high
 - 长 UI/设计系统：`auto/glm-5.3` high；复杂策略用 max
 - 独立审计：`auto/kimi-k3.1-pro` high；可选 `workbuddy-ai/gpt-6.2-sol` ultra 只做一次深审
