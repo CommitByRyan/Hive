@@ -35,16 +35,17 @@ W0 只开两个对话：F00 前端契约 + B01 transcript/模型目录；B02 等
 | B01 | transcript + 模型目录 | `crates/hive-store`、`crates/hive-server`、ADR 0007 | `auto/deepseek-v4-pro` xhigh | 无（独立 worktree） | W0 |
 | B02 | 实时流/控制面（不含 diff） | `hive-llm` 增量、`hive-server` 路由/SSE/state、`hive-runtime` 控制；H00 条件批准追加 `hive-store`（pause/resume/cancel 事务 + 审批参数查询，不改 schema/迁移/transcript 读语义）与 `hive-types`（`mission.paused`/`mission.resumed` EventKind）、老 Web 控制台命名事件；agent.delta、pause/resume/cancel/retry/abort、approval 完整参数；ADR 0008 + 事务测试；EventKind JSON `kind` 统一 dotted、反序列化兼容旧 snake_case、加回归测试 | `auto/deepseek-v4-pro` xhigh | B01 合并后 | W1 |
 | B03 | Tauri 后端集成 | `hive-server`（origin/port/token/sidecar）、`main.rs` | `auto/deepseek-v4.1-flash` high | B02 合并后（共享 `lib.rs`/`state.rs`） | W2 |
-| B04 | Review 后端 | worktree 列表/状态、diff、merge preview/apply、approval diff 上下文 | `auto/deepseek-v4-pro` xhigh | B03 合并后 | W3 |
+| B05 | Server 执行运行时（必须项） | `hive-server`（驱动 executor/runner、`delta_tx` 生产者接线；必要时 `hive-runtime`）。理由：当前 server 不驱动 runner，`delta_tx` 无生产者，desktop 不能只靠端点 | `auto/deepseek-v4-pro` xhigh | B02 合并后（与 B03 串行，共享 hive-server） | W2 |
+| B04 | Review 后端 | worktree 列表/状态、diff、merge preview/apply、approval diff 上下文 | `auto/deepseek-v4-pro` xhigh | B03 与 B05 合并后（共享 hive-server） | W3 |
 | F01 | Tauri 壳 | 新建 `desktop/`（Tauri 2 + React 19 + TS + IPC） | `auto/glm-5.3` high | F00（契约）、B03（联调） | W1 |
 | F02 | 设计系统 | `desktop/src/design/`（token、组件、布局） | `auto/glm-5.3` high | F00 | W2 |
-| F03 | 数据层 | `desktop/src/data/`（API client、SSE 重连、状态） | `auto/deepseek-v4.1-flash` high | F00、B02 | W2 |
-| F04 | Mission 时间线（Thread） | `desktop/src/views/thread/` | `auto/glm-5.3` high | F02、F03 | W3 |
-| F05 | DAG/Agent（Plan） | `desktop/src/views/plan/` | `auto/glm-5.3` high | F02、F03 | W3 |
-| F06 | Review（diff/worktree/审批） | `desktop/src/views/review/` | `auto/glm-5.3` high | F02、F03、B04 | W4 |
-| F07 | 模型/设置 | `desktop/src/views/settings/` | `auto/glm-5.3` max | F02、B01 | W4 |
-| F08 | 打包/QA | `desktop/` 构建、签名占位、安装演练 | `auto/deepseek-v4.1-flash` high | F01–F07 | W5 |
-| A01 | 独立审计 | 只读，`docs/desktop/audits/A01-*.md` | `auto/kimi-k3.1-pro` high | F08、B01–B03 | W6 |
+| F03 | 数据层 | `desktop/src/data/`（API client、SSE 重连、状态） | `auto/deepseek-v4.1-flash` high | F00、B02、B05（delta 生产者） | W3 |
+| F04 | Mission 时间线（Thread） | `desktop/src/views/thread/` | `auto/glm-5.3` high | F02、F03 | W4 |
+| F05 | DAG/Agent（Plan） | `desktop/src/views/plan/` | `auto/glm-5.3` high | F02、F03 | W4 |
+| F06 | Review（diff/worktree/审批） | `desktop/src/views/review/` | `auto/glm-5.3` high | F02、F03、B04 | W5 |
+| F07 | 模型/设置 | `desktop/src/views/settings/` | `auto/glm-5.3` max | F02、B01 | W5 |
+| F08 | 打包/QA | `desktop/` 构建、签名占位、安装演练 | `auto/deepseek-v4.1-flash` high | F01–F07 | W6 |
+| A01 | 独立审计 | 只读，`docs/desktop/audits/A01-*.md` | `auto/kimi-k3.1-pro` high | F08、B01–B05 | W7 |
 
 ## 4. 依赖图
 
@@ -56,13 +57,16 @@ F00 ─┬─> B02 ──> F03 ─┬─> F04
      ├─> F02 ──> F04/F05/F06/F07
      └─> F07
 B01 ──> B02（路由合并后再开）
-B01 ──> B02 ──> B03 ──> B04（共享 hive-server lib.rs/routes.rs/state.rs，串行）
+B01 ──> B02 ──> B03 ──> B05 ──> B04（共享 hive-server lib.rs/routes.rs/state.rs，串行）
+B05 ──> F03（delta 真正有生产者）
+B05 ──> F04（时间线实时流）
 B04 ──> F06（Review 后端）
 B01 ──> F07（模型目录）
-B01+B02+B03+B04 ──> A01
+B01+B02+B03+B05+B04 ──> A01
 ```
 
-- `hive-server` 的 `lib.rs`/`routes.rs`/`state.rs` 是共享文件，B01→B02→B03→B04 默认串行。
+- `hive-server` 的 `lib.rs`/`routes.rs`/`state.rs` 是共享文件，B01→B02→B03→B05→B04 默认串行。
+- B05 是必须项：B02 的 `stream` 端点只是预留入口，`delta_tx` 在 server 进程内无生产者；F03/F04 依赖 B05 才拿到真实 token 流。
 - F00 与 B01 并行：F00 只写文档，B01 只改 `hive-store`/`hive-server` + ADR，无文件重叠。
 - F02/F03 可并行；F04/F05 依赖 F02+F03；F06/F07 在 F02/F03 之后。
 
@@ -72,6 +76,7 @@ B01+B02+B03+B04 ──> A01
 |---|---|
 | `crates/hive-store/**` | B01（V7 读模型）；B02 仅条件追加 pause/resume/cancel 事务与审批参数查询（不改 schema/迁移/transcript 读语义） |
 | `crates/hive-server/src/lib.rs`、`routes.rs`、`state.rs`、`sse.rs` | B01 → B02 → B03 → B04 串行 |
+| `crates/hive-server/src/main.rs`（runner 接线）、`state.rs`（delta 生产者） | B05（与 B03/B04 串行） |
 | `crates/hive-llm/src/**` | B02（增量流） |
 | `crates/hive-runtime/src/**` | B02（控制面） |
 | `crates/hive-types/src/lib.rs` | B02 仅追加 `mission.paused`/`mission.resumed` EventKind（H00 条件批准） |
@@ -86,14 +91,15 @@ B01+B02+B03+B04 ──> A01
 | 波次 | 对话 | 并行方式 |
 |---|---|---|
 | W0 | F00 + B01 | F00 main 单文件产出；B01 独立 worktree |
-| W1 | B02 + F01 | B02 后端单写者（hive-server/hive-llm/hive-runtime，不含 diff）；F01 前端新目录 `desktop/`，与 B02 无重叠 |
-| W2 | B03 + F02 + F03 | B03 后端单写者（等 B02 合并）；F02/F03 前端目录不重叠 |
-| W3 | B04 + F04 + F05 | B04 后端单写者（等 B03 合并）；F04/F05 前端目录不重叠 |
-| W4 | F06 + F07 | 双前端写者 |
-| W5 | F08 | 单写者（打包整合） |
-| W6 | A01 | 只读审计 |
+| W1 | B02 + F01 | B02 已合并；F01 blocked-on-user |
+| W2 | B03 → B05 | 串行（共享 `hive-server`）；F02 blocked-on-user |
+| W3 | B04 + F03 | B04 后端；F03 前端（需 F02+B05） |
+| W4 | F04 + F05 | 双前端写者（需 F02+F03） |
+| W5 | F06 + F07 | 双前端写者（F06 需 B04） |
+| W6 | F08 | 单写者（打包整合） |
+| W7 | A01 | 只读审计 |
 
-每轮最多 3 个写对话；W1 起按依赖合并结果逐个放行。
+每轮最多 3 个写对话；W1 起按依赖合并结果逐个放行。F01/F02 起的前端波次整体 blocked-on-user（npm/MSVC），上表前端波次仅作依赖顺序参考，授权后再派发。
 
 ## 7. 模型路由
 
@@ -120,13 +126,15 @@ B01+B02+B03+B04 ──> A01
 |---|---|---|---|---|---|
 | F00 前端契约 | `01a210fe-7f5d-7a93-9a35-687ac9ac584d` | `auto/deepseek-v4-pro` xhigh | 只写 `docs/desktop/FRONTEND_CONTRACT.md`（main 工作区） | `081642d` | done, merged |
 | B01 transcript/模型目录 | `01a210fe-b417-78f3-89c8-3bcdf43e4509` | `auto/deepseek-v4-pro` xhigh | `hive-store` V7 `agent_messages` + transcript 读模型；`hive-server` `GET /api/missions/{id}/transcript` + `GET /api/models`；ADR 0007 | worktree `2cdccc2` → main `f42e9b3` | done, merged |
-| B02 实时流/控制面（W1） | `01a21121-8c26-7991-9e9e-f2248fad439e` | `auto/deepseek-v4-pro` xhigh | `hive-llm`/`hive-agent`/`hive-runtime`/`hive-server`；agent.delta + pause/resume/cancel/retry/abort + approval 完整参数；ADR 0008 | worktree `7492`，基线 `67cf970` | active，进行中 |
+| B02 实时流/控制面 | `01a21121-8c26-7991-9e9e-f2248fad439e` | `auto/deepseek-v4-pro` xhigh | `hive-llm`/`hive-agent`/`hive-runtime`/`hive-server`；agent.delta + pause/resume/cancel/retry/abort + approval 完整参数；ADR 0008 | worktree `58ab347` → main `8bb339f` | done, merged |
+| B05 Server 执行运行时 | — | `auto/deepseek-v4-pro` xhigh | `hive-server` 驱动 executor/runner、`delta_tx` 生产者；等 H00 给 prompt | — | registered，未创建 |
 | F01 Tauri 壳（W1） | — | `auto/glm-5.3` high | `desktop/` 窗口/IPC 桩/sidecar 骨架 | — | blocked-on-user（npm/MSVC 授权前不创建） |
 
 - B01 worktree：`C:\Users\24096\.codex\worktrees\dbfe\Hive`（detached HEAD，基线 `5efd2bd`）。
 - B02 worktree：`C:\Users\24096\.codex\worktrees\7492\Hive`（detached HEAD，基线 `67cf970`）。
 - W0 派发基线 commit：`5efd2bd`（docs/desktop 白板与编排手册）。
 - W0 合并后 main：`f42e9b3`；`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored（hive-llm Magpie smoke）。
+- B02 合并后 main：`8bb339f`；`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。
 
 ## 10. 阻塞与决策
 
@@ -145,6 +153,9 @@ B01+B02+B03+B04 ──> A01
 | F01 未创建（blocked-on-user） | 等用户对 npm install / MSVC Build Tools 明确授权后再开 | 用户 |
 | `docs/PROTOCOL.md` §10 需补 V7 行（B01 已写 ADR 0007，未碰 PROTOCOL） | 仍待 H00 收口 | H00 |
 | transcript 响应多一个 `next_turn_offset` 附加字段（§4.2 未列，F03 可忽略或使用） | 良性附加，是否要求移除由 H00 定 | H00 |
+| EventKind 反序列化用“首个 `_` → `.`”兼容旧 snake_case | 未来若事件 domain 名含下划线（如 `agent_session.created`）会歧义；新增事件时须约束 domain 为单词或改显式映射 | H00 裁决/后续 ADR |
+| `insert_agent_message` 是普通 INSERT，靠 `UNIQUE(turn_id, ordinal)` 拦重复 | 同一 turn 重放会报唯一约束错误而非幂等 no-op；当前测试只覆盖单次运行无重复，未覆盖同 turn 重放 | B05/后续 |
+| pause 只改 mission/run 状态，不停止在途 Node | scheduler 是否尊重 paused 待 B05 运行时接线验证 | B05 |
 
 ## 11. H00 裁决（2026-11-25，已生效）
 
