@@ -42,13 +42,28 @@
 - 验收：delta 流 token 级实时、断线用 seq 补齐、cancel/pause/resume/retry 语义符合 PROTOCOL、审批参数完整。
 - 模型：`auto/deepseek-v4-pro` xhigh。若实测过宽，允许 W1 中途拆 B02a/B02b，先报 H00。
 
-### B03 Tauri 后端集成（W2，等 B02 合并）
+### B03 Tauri 后端集成（W2，已合并）
 
 - 输出：`origin_allowed` 放行 `tauri://localhost`/`http://tauri.localhost`；`HIVE_TOKEN` Bearer 校验（仅 live/ready 豁免，写端点绝不豁免，token 不入响应/日志/config_json）；`HIVE_PORT=0` 绑定临时端口并在 serve 前 stdout 打印单行 `HIVE_READY host=<host> port=<port>`（不含 token）；服务端响应 ctrl-c/关闭信号；`docs/ADR/0009-*.md`。
 - 范围：`hive-config`（仅 `HIVE_PORT=0` 语义，H00 条件批准）、`hive-server`（`lib.rs`/`main.rs`/`state.rs`/`error.rs`/`routes.rs` 中与 origin/token/ready/shutdown 相关部分）。
 - 禁止：改 V1–V7 schema/迁移、`docs/PROTOCOL.md`、F00 契约、`desktop/`、B04/B05 范围；不实现 Windows Job Object/sidecar 进程树回收（属 F01，B03 不得声称已验证）。
 - 验收：Tauri WebView origin 放行且其余 origin 仍 403；Bearer 校验与无 token 兼容；`HIVE_PORT=0` 返回实际端口且 ready 行格式正确、日志不混入 stdout；ctrl-c 可优雅退出；真实 fmt/clippy/test/verify 通过。
 - 模型：`auto/deepseek-v4.1-flash` high。
+
+### B05D Server 运行时设计（W2，只写文档）
+
+- 背景：`POST /api/missions` 只创建 Mission/事件，不驱动 executor；没有 goal→Plan 规划器；`ThreadedExecutor::run` 未接到 server；B02 的 `agent.delta` 端点没有生产者。
+- 输出：仅新增 `docs/design/B05-server-runtime.md`，≤350 行，中文、结论先行。
+- 必须回答：goal→Plan 的 JSON 协议、校验与降级（`plan.degraded`）；Plan/NodeSpec/AgentSpec/角色 DAG 映射；planner 放新 crate 还是 `hive-runtime`/`hive-server`；server 执行循环与 `spawn_blocking`/独立 Store 连接/WAL/SQLite 单写者；pause/resume/cancel/retry 与 scheduler 交互；重启恢复；`with_delta_sink`→`AppState::publish_delta` 与 `agent_messages` 写入；`POST /api/missions` 是否自动启动与 plan 预览/查询；预算/审批/并发上限/安全边界。
+- 禁止：写业务代码、跑 cargo、改 schema/迁移/PROTOCOL/F00 契约、改 `docs/desktop/WHITEBOARD.md`、push、归档。
+- 验收：给出真实 goal→planner→DAG→executor→transcript/delta 端到端验收矩阵；planner 降级、pause/cancel、重启恢复、并发/无重复事件、失败注入；3–5 个实现 checkpoint、文件所有权、模型建议、风险与 ADR 候选（明确哪些需 H00 裁决）。
+- 模型：`auto/deepseek-v4-pro` xhigh；独立 worktree，基线 `378dce8`。
+
+### B05 Server 执行运行时（W2，等 B05D 设计获批）
+
+- 输出：`hive-server` 驱动 executor/runner、`delta_tx` 生产者接线；必要时 `hive-runtime` 调整。
+- 依赖：B03 已合并（共享 `hive-server`）；B05D 设计经 H00 审核；B05 与 B04 串行。
+- 模型：`auto/deepseek-v4-pro` xhigh。
 
 ### B04 Review 后端（W3，等 B03+B05 合并）
 
