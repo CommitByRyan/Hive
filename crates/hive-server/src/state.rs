@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -7,10 +9,12 @@ use hive_events::{EventBus, MissionFilter};
 use hive_llm::{ChatTransport, Gateway, ModelCatalog};
 use hive_runtime::{global_metrics, AgentDelta, RetentionPolicy};
 use hive_store::Store;
+use hive_types::MissionId;
 use hive_types::{EventEnvelope, EventInput};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Semaphore};
 
 use crate::error::ApiError;
+use crate::runtime::{self, RuntimeConfig};
 use crate::SSE_QUEUE_CAPACITY;
 
 /// Default interval for the background routine/lease tick.
@@ -28,6 +32,11 @@ pub struct AppState {
     shutdown: Arc<AtomicBool>,
     live: Arc<AtomicUsize>,
     pub catalog: ModelCatalog,
+    pub(crate) db_path: Option<PathBuf>,
+    pub(crate) runtime_config: Option<RuntimeConfig>,
+    pub(crate) transport: Option<Arc<dyn ChatTransport + Send + Sync>>,
+    pub(crate) missions: Arc<Mutex<HashMap<MissionId, Arc<runtime::MissionHandle>>>>,
+    pub(crate) node_slots: Arc<Semaphore>,
     pub mode: String,
     pub host: String,
     pub port: u16,
@@ -49,6 +58,11 @@ impl AppState {
             shutdown: shutdown.clone(),
             live: Arc::new(AtomicUsize::new(1)),
             catalog,
+            db_path: None,
+            runtime_config: None,
+            transport: None,
+            missions: Arc::new(Mutex::new(HashMap::new())),
+            node_slots: Arc::new(Semaphore::new(runtime::DEFAULT_GLOBAL_MAX_PARALLEL)),
             mode,
             host,
             port,
@@ -89,6 +103,114 @@ impl AppState {
     /// the same way.
     pub fn model_gateway<T: ChatTransport>(&self, gateway: Gateway<T>) -> Gateway<T> {
         gateway.with_model_catalog(self.catalog.clone())
+    }
+
+    pub fn with_runtime(
+        mut self,
+        db_path: PathBuf,
+        config: RuntimeConfig,
+        transport: Arc<dyn ChatTransport + Send + Sync>,
+    ) -> Self {
+        self.db_path = Some(db_path);
+        self.node_slots = Arc::new(Semaphore::new(config.global_max_parallel.max(1)));
+        self.runtime_config = Some(config);
+        self.transport = Some(transport);
+        self
+    }
+
+    pub fn start_mission(&self, mission_id: MissionId) -> Result<(), ApiError> {
+        self.start_mission_inner(mission_id, false)
+    }
+
+    pub fn recover_mission(&self, mission_id: MissionId) -> Result<(), ApiError> {
+        self.start_mission_inner(mission_id, true)
+    }
+
+    pub fn recover_missions(&self) -> Vec<ApiError> {
+        let missions = self
+            .store
+            .lock()
+            .map_err(|_| ApiError::store_lock())
+            .and_then(|store| store.list_nonterminal_missions().map_err(ApiError::store));
+        match missions {
+            Ok(missions) => missions
+                .into_iter()
+                .filter_map(|mission| self.recover_mission(mission.mission_id).err())
+                .collect(),
+            Err(error) => vec![error],
+        }
+    }
+
+    fn start_mission_inner(&self, mission_id: MissionId, recovery: bool) -> Result<(), ApiError> {
+        if self.db_path.is_none() || self.runtime_config.is_none() || self.transport.is_none() {
+            return Err(ApiError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "runtime_unavailable",
+                "mission runtime is not configured",
+            ));
+        }
+        {
+            let missions = self.missions.lock().map_err(|_| ApiError::store_lock())?;
+            if missions.contains_key(&mission_id) {
+                return Err(ApiError::conflict(
+                    "mission_already_active",
+                    "mission is already active",
+                ));
+            }
+        }
+        let run_id = {
+            let mut store = self.store.lock().map_err(|_| ApiError::store_lock())?;
+            if recovery {
+                let mission = store
+                    .get_mission(mission_id)
+                    .map_err(ApiError::store)?
+                    .ok_or_else(|| {
+                        ApiError::not_found("not_found", format!("mission {mission_id}"))
+                    })?;
+                if mission.state.is_terminal() {
+                    return Ok(());
+                }
+                if mission.state == hive_types::MissionState::Queued {
+                    Some(
+                        store
+                            .claim_mission_for_execution(mission_id, hive_store::now_ms())
+                            .map_err(runtime::start_error)?
+                            .1
+                            .run_id,
+                    )
+                } else {
+                    Some(runtime::active_run_id(&store, mission_id)?)
+                }
+            } else {
+                Some(
+                    store
+                        .claim_mission_for_execution(mission_id, hive_store::now_ms())
+                        .map_err(runtime::start_error)?
+                        .1
+                        .run_id,
+                )
+            }
+        };
+        runtime::spawn_mission(self.clone(), mission_id, run_id, recovery)
+    }
+
+    pub fn cancel_mission_handle(&self, mission_id: MissionId) {
+        if let Ok(missions) = self.missions.lock() {
+            if let Some(handle) = missions.get(&mission_id) {
+                handle.cancel.cancel();
+            }
+        }
+    }
+
+    pub fn resume_mission_after_retry(&self, mission_id: MissionId) -> Result<(), ApiError> {
+        self.recover_mission(mission_id)
+    }
+
+    pub fn plan_dependencies(
+        &self,
+        mission_id: MissionId,
+    ) -> Result<HashMap<String, Vec<String>>, ApiError> {
+        runtime::dependencies(self, mission_id)
     }
 
     pub fn bind_addr(&self) -> String {
@@ -201,6 +323,11 @@ impl Clone for AppState {
             shutdown: self.shutdown.clone(),
             live: self.live.clone(),
             catalog: self.catalog.clone(),
+            db_path: self.db_path.clone(),
+            runtime_config: self.runtime_config.clone(),
+            transport: self.transport.clone(),
+            missions: self.missions.clone(),
+            node_slots: self.node_slots.clone(),
             mode: self.mode.clone(),
             host: self.host.clone(),
             port: self.port,
@@ -213,6 +340,11 @@ impl Drop for AppState {
     fn drop(&mut self) {
         if self.live.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.shutdown.store(true, Ordering::Relaxed);
+            if let Ok(missions) = self.missions.lock() {
+                for handle in missions.values() {
+                    handle.cancel.cancel();
+                }
+            }
         }
     }
 }

@@ -9,6 +9,14 @@ pub struct ApiError {
     pub message: String,
 }
 
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for ApiError {}
+
 impl ApiError {
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
         Self {
@@ -48,6 +56,11 @@ impl ApiError {
             }
             hive_store::StoreError::ApprovalConflict(message) => {
                 Self::conflict("approval_conflict", message)
+            }
+            hive_store::StoreError::Conflict(message)
+                if message == "mission_not_accepting_messages" =>
+            {
+                Self::conflict("mission_not_accepting_messages", message)
             }
             hive_store::StoreError::Conflict(message) => Self::conflict("conflict", message),
             hive_store::StoreError::InvalidSchedule(message) => {

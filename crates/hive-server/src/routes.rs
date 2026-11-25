@@ -312,6 +312,9 @@ pub async fn create_mission(
         (mission, envelope)
     };
     state.broadcast(&envelope);
+    if let Err(error) = state.start_mission(mission.mission_id) {
+        eprintln!("mission auto-start failed: {error}");
+    }
     let observation = observe_mission(mission.state, false, false);
     let mut mission_value = mission_json(&mission, observation, Some(envelope.seq), 0)?;
     mission_value["last_seq"] = json!(envelope.seq);
@@ -362,7 +365,12 @@ pub async fn get_mission(
             .count() as u64,
     )?;
     let runs: Vec<Value> = snapshot.runs.iter().map(run_json).collect();
-    let nodes: Vec<Value> = snapshot.nodes.iter().map(node_json).collect();
+    let dependencies = state.plan_dependencies(mission_id)?;
+    let nodes: Vec<Value> = snapshot
+        .nodes
+        .iter()
+        .map(|node| node_json_with_deps(node, &dependencies))
+        .collect();
     let approvals: Vec<Value> = snapshot
         .approvals
         .iter()
@@ -468,31 +476,11 @@ pub async fn post_message(
             "content must be 1..=16 KiB after trim",
         ));
     }
-    let (mission, envelope) = {
+    let (mission, envelope, _queued_run) = {
         let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
-        let mission = store
-            .get_mission(mission_id)
+        store
+            .append_user_message_and_queue_run(mission_id, content, hive_store::now_ms())
             .map_err(ApiError::store)?
-            .ok_or_else(|| ApiError::not_found("not_found", format!("mission {mission_id}")))?;
-        if mission.state.is_terminal() {
-            return Err(ApiError::conflict(
-                "mission_not_accepting_messages",
-                "terminal missions do not accept messages",
-            ));
-        }
-        let event = EventInput {
-            event_id: EventId::new(),
-            kind: EventKind::MessageUser,
-            mission_id,
-            run_id: None,
-            node_id: None,
-            session_id: None,
-            attempt_no: None,
-            trace_id: None,
-            payload: json!({ "content": content }),
-        };
-        let envelope = store.append_event(&event).map_err(ApiError::store)?;
-        (mission, envelope)
     };
     state.broadcast(&envelope);
     let observation = observe_mission(mission.state, false, false);
@@ -736,6 +724,27 @@ pub async fn pause_mission(
     ))
 }
 
+pub async fn start_mission(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let mission_id = parse_mission_id(&id)?;
+    state.start_mission(mission_id)?;
+    let mission = state
+        .store
+        .lock()
+        .map_err(|_| ApiError::store_lock())?
+        .get_mission(mission_id)
+        .map_err(ApiError::store)?
+        .ok_or_else(|| ApiError::not_found("not_found", format!("mission {mission_id}")))?;
+    let observation = observe_mission(mission.state, false, false);
+    let mission_value = mission_json(&mission, observation, None, 0)?;
+    Ok(json_response(
+        StatusCode::ACCEPTED,
+        json!({ "mission": mission_value }),
+    ))
+}
+
 pub async fn resume_mission(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -777,6 +786,7 @@ pub async fn cancel_mission(
     for envelope in &envelopes {
         state.broadcast(envelope);
     }
+    state.cancel_mission_handle(mission_id);
     let last_seq = envelopes.last().map(|envelope| envelope.seq);
     let observation = observe_mission(mission.state, false, false);
     let mut mission_value = mission_json(&mission, observation, last_seq, 0)?;
@@ -799,6 +809,9 @@ pub async fn retry_node(
             .map_err(ApiError::store)?
     };
     state.broadcast(&envelope);
+    if let Err(error) = state.resume_mission_after_retry(node.mission_id) {
+        eprintln!("mission restart after retry failed: {error}");
+    }
     Ok(json_response(
         StatusCode::OK,
         json!({ "node": node_json(&node), "last_seq": envelope.seq }),
@@ -1043,6 +1056,18 @@ fn node_json(node: &NodeRecord) -> Value {
         "created_at": hive_store::rfc3339_from_ms(node.created_at_ms),
         "updated_at": hive_store::rfc3339_from_ms(node.updated_at_ms),
     })
+}
+
+fn node_json_with_deps(
+    node: &NodeRecord,
+    dependencies: &std::collections::HashMap<String, Vec<String>>,
+) -> Value {
+    let mut value = node_json(node);
+    value["deps"] = json!(dependencies
+        .get(&node.node_id.to_string())
+        .cloned()
+        .unwrap_or_default());
+    value
 }
 
 fn routine_json(routine: &RoutineRecord) -> Value {

@@ -2,12 +2,13 @@ use std::fs;
 use std::future::{Future, IntoFuture};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hive_config::Config;
-use hive_llm::{load_model_catalog, LlmError, ModelCatalog};
+use hive_llm::{LlmError, ModelCatalog, UreqTransport};
 use hive_runtime::RetentionPolicy;
-use hive_server::{build_router, AppState, RETENTION_PERIOD, TICK_PERIOD};
+use hive_server::{build_router, AppState, RuntimeConfig, RETENTION_PERIOD, TICK_PERIOD};
 use hive_store::Store;
 
 #[tokio::main]
@@ -83,18 +84,48 @@ async fn main() {
     };
 
     let api_key = (!config.api_key().is_empty()).then(|| config.api_key().to_owned());
-    let catalog = catalog_for_startup(load_model_catalog(
-        config.base_url(),
-        api_key,
-        Duration::from_secs(10),
-    ));
-    let state = AppState::new(store, catalog, mode, host.clone(), actual_port).with_token(token);
+    let transport =
+        match UreqTransport::for_base_url(config.base_url(), api_key, Duration::from_secs(10)) {
+            Ok(transport) => Some(Arc::new(transport)),
+            Err(error) => {
+                eprintln!(
+                    "model transport unavailable: {}",
+                    catalog_failure_summary(&error)
+                );
+                None
+            }
+        };
+    let catalog = catalog_for_startup(
+        transport
+            .as_ref()
+            .map(|transport| transport.load_model_catalog())
+            .unwrap_or_else(|| Err(LlmError::ModelCatalogUnavailable)),
+    );
+    let transport: Option<Arc<dyn hive_llm::ChatTransport + Send + Sync>> =
+        transport.map(|transport| transport as Arc<dyn hive_llm::ChatTransport + Send + Sync>);
+    let mut state =
+        AppState::new(store, catalog, mode, host.clone(), actual_port).with_token(token);
+    if let Some(transport) = transport {
+        state = state.with_runtime(
+            db_path.clone(),
+            RuntimeConfig {
+                model: config.model().to_owned(),
+                max_parallel: config.max_parallel(),
+                sandbox_dir: config.sandbox_dir().to_path_buf(),
+                ..RuntimeConfig::default()
+            },
+            transport,
+        );
+    }
     state.start_tick_loop(TICK_PERIOD);
     if let Some(policy) = retention_policy {
         state.start_retention_loop(RETENTION_PERIOD, policy);
     }
+    for error in state.recover_missions() {
+        eprintln!("mission recovery failed: {error}");
+    }
 
-    let app = build_router(state);
+    let app = build_router(state.clone());
     println!("{}", ready_line(&host, actual_port));
     let _ = std::io::stdout().flush();
     eprintln!("hive-server listening on http://{host}:{actual_port}");

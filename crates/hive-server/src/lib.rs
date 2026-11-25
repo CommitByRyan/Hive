@@ -1,5 +1,6 @@
 pub mod error;
 mod routes;
+mod runtime;
 pub mod sse;
 mod state;
 
@@ -13,6 +14,7 @@ use axum::Router;
 use serde_json::{json, Value};
 
 pub use error::ApiError;
+pub use runtime::RuntimeConfig;
 pub use state::{AppState, RETENTION_PERIOD, TICK_PERIOD};
 
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -35,6 +37,7 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::list_missions).post(routes::create_mission),
         )
         .route("/missions/{id}", get(routes::get_mission))
+        .route("/missions/{id}/start", post(routes::start_mission))
         .route("/missions/{id}/messages", post(routes::post_message))
         .route("/missions/{id}/transcript", get(routes::transcript))
         .route("/missions/{id}/pause", post(routes::pause_mission))
