@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::{StoreError, StoreResult};
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 pub const BUSY_TIMEOUT_MS: u64 = 5000;
 
 pub fn apply_pragmas(conn: &Connection) -> StoreResult<()> {
@@ -38,6 +38,7 @@ fn apply_migration(conn: &Connection, target: i64) -> StoreResult<()> {
         4 => conn.execute_batch(V4_SCHEMA)?,
         5 => conn.execute_batch(V5_SCHEMA)?,
         6 => conn.execute_batch(V6_SCHEMA)?,
+        7 => conn.execute_batch(V7_SCHEMA)?,
         other => {
             return Err(StoreError::Conflict(format!(
                 "unknown migration version {other}"
@@ -293,4 +294,30 @@ CREATE TABLE routine_fires (
     created_at_ms INTEGER NOT NULL,
     PRIMARY KEY (routine_id, fire_at_ms)
 );
+"#;
+
+pub(crate) const V7_SCHEMA: &str = r#"
+CREATE TABLE agent_messages (
+    message_seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id      TEXT NOT NULL UNIQUE,
+    mission_id      TEXT NOT NULL REFERENCES missions(mission_id) ON DELETE CASCADE,
+    node_id         TEXT NOT NULL REFERENCES nodes(node_id) ON DELETE CASCADE,
+    session_id      TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+    turn_id         TEXT NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
+    turn_index      INTEGER NOT NULL,
+    ordinal         INTEGER NOT NULL,
+    kind            TEXT NOT NULL CHECK (kind IN ('text','tool_call')),
+    role            TEXT NOT NULL CHECK (role IN ('assistant','tool')),
+    content         TEXT,
+    arguments       TEXT,
+    tool_call_id    TEXT,
+    tool_name       TEXT,
+    created_at_ms   INTEGER NOT NULL,
+    UNIQUE (turn_id, ordinal),
+    CHECK ((kind = 'text' AND content IS NOT NULL AND arguments IS NULL)
+        OR (kind = 'tool_call' AND arguments IS NOT NULL AND content IS NULL)),
+    CHECK (kind = 'text' OR (tool_call_id IS NOT NULL AND tool_name IS NOT NULL))
+);
+CREATE INDEX idx_agent_messages_mission_seq ON agent_messages(mission_id, message_seq);
+CREATE INDEX idx_agent_messages_turn ON agent_messages(turn_id, ordinal);
 "#;

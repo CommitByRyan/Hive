@@ -7,10 +7,12 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use hive_llm::ModelCapabilities;
 use hive_runtime::{global_metrics, METRIC_BUDGET_EXCEEDED_TOTAL};
 use hive_store::{
-    ApprovalDecision, ApprovalRecord, ArtifactRecord, MissionListRecord, MissionRecord, NodeRecord,
-    RoutineRecord, RunRecord,
+    AgentMessageRole, ApprovalDecision, ApprovalRecord, ArtifactRecord, MissionListRecord,
+    MissionRecord, NodeRecord, RoutineRecord, RunRecord, TranscriptMessage, TranscriptTurn,
+    UserTranscriptMessage,
 };
 use hive_types::{
     observe_mission, ApprovalId, ApprovalState, ArtifactId, EventId, EventInput, EventKind,
@@ -46,6 +48,13 @@ pub struct MissionDetailQuery {
     events_limit: Option<u64>,
     runs_limit: Option<u64>,
     nodes_limit: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranscriptQuery {
+    turn_limit: Option<u64>,
+    turn_offset: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -373,6 +382,74 @@ pub async fn get_mission(
             "messages": messages,
             "approvals": approvals,
             "last_seq": snapshot.last_seq,
+        }),
+    ))
+}
+
+pub async fn transcript(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    query: Result<Query<TranscriptQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let mission_id = parse_mission_id(&id)?;
+    let params = parse_query(query)?;
+    let turn_limit = params.turn_limit.unwrap_or(50).clamp(1, 200);
+    let turn_offset = params.turn_offset.unwrap_or(0);
+    let page = {
+        let store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        if store
+            .get_mission(mission_id)
+            .map_err(ApiError::store)?
+            .is_none()
+        {
+            return Err(ApiError::not_found(
+                "mission_not_found",
+                format!("mission {mission_id}"),
+            ));
+        }
+        store
+            .read_transcript(mission_id, turn_offset, turn_limit)
+            .map_err(ApiError::store)?
+    };
+    let turns: Vec<Value> = page.turns.iter().map(transcript_turn_json).collect();
+    let user_messages: Vec<Value> = page
+        .user_messages
+        .iter()
+        .map(user_transcript_message_json)
+        .collect();
+    let next_turn_offset = page
+        .has_more
+        .then_some(turn_offset + page.turns.len() as u64);
+    Ok(json_response(
+        StatusCode::OK,
+        json!({
+            "mission_id": mission_id.to_string(),
+            "schema_version": hive_store::TRANSCRIPT_SCHEMA_VERSION,
+            "last_seq": page.last_seq,
+            "has_more": page.has_more,
+            "next_turn_offset": next_turn_offset,
+            "turns": turns,
+            "user_messages": user_messages,
+        }),
+    ))
+}
+
+pub async fn models(State(state): State<AppState>) -> Result<Response, ApiError> {
+    let mut items = Vec::new();
+    for id in state.catalog.ids() {
+        let model = state
+            .catalog
+            .require(id)
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        items.push(model_capability_json(model));
+    }
+    let count = items.len();
+    Ok(json_response(
+        StatusCode::OK,
+        json!({
+            "models": items,
+            "count": count,
+            "generated_at_ms": hive_store::now_ms(),
         }),
     ))
 }
@@ -852,6 +929,130 @@ fn artifact_meta_json(artifact: &ArtifactRecord) -> Value {
 
 fn envelope_json(envelope: &hive_types::EventEnvelope) -> Value {
     serde_json::to_value(envelope).unwrap_or(Value::Null)
+}
+
+fn transcript_turn_json(turn: &TranscriptTurn) -> Value {
+    json!({
+        "turn_id": turn.turn_id.to_string(),
+        "session_id": turn.session_id.to_string(),
+        "node_id": turn.node_id.to_string(),
+        "attempt_no": turn.attempt_no.get(),
+        "turn_index": turn.turn_index,
+        "role": turn.role,
+        "model": turn.model,
+        "state": turn.state.as_str(),
+        "finish_reason": turn.finish_reason,
+        "tool_call_count": turn.tool_call_count,
+        "created_at_ms": turn.created_at_ms,
+        "messages": turn
+            .messages
+            .iter()
+            .map(transcript_message_json)
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn transcript_message_json(message: &TranscriptMessage) -> Value {
+    let content = match message.role {
+        AgentMessageRole::Tool => message.content.as_deref().map(redact_tool_text),
+        AgentMessageRole::Assistant => message.content.clone(),
+    };
+    let arguments = message.arguments.as_deref().map(redact_tool_text);
+    json!({
+        "index": message.index,
+        "kind": message.kind.as_str(),
+        "role": message.role.as_str(),
+        "content": content,
+        "arguments": arguments,
+        "tool_call_id": message.tool_call_id.map(|id| id.to_string()),
+        "tool_name": message.tool_name,
+        "created_at_ms": message.created_at_ms,
+    })
+}
+
+fn user_transcript_message_json(message: &UserTranscriptMessage) -> Value {
+    json!({
+        "seq": message.seq,
+        "mission_id": message.mission_id.to_string(),
+        "created_at": message.created_at,
+        "content": message.content,
+    })
+}
+
+const TRANSCRIPT_TOOL_CONTENT_CHARS: usize = 512;
+const SENSITIVE_KEYS: &[&str] = &[
+    "api_key",
+    "api-key",
+    "token",
+    "authorization",
+    "cookie",
+    "secret",
+    "password",
+];
+
+fn redact_tool_text(text: &str) -> String {
+    mask_secrets(text)
+        .chars()
+        .take(TRANSCRIPT_TOOL_CONTENT_CHARS)
+        .collect()
+}
+
+fn mask_secrets(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let lower: Vec<char> = text.to_ascii_lowercase().chars().collect();
+    let mut out = String::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let mut masked = false;
+        for key in SENSITIVE_KEYS {
+            let key_len = key.chars().count();
+            if i + key_len <= chars.len() {
+                let window: String = lower[i..i + key_len].iter().collect();
+                if window == *key {
+                    let mut j = i + key_len;
+                    while j < chars.len() && matches!(chars[j], ' ' | '\t' | '"' | '\'') {
+                        j += 1;
+                    }
+                    if j < chars.len() && matches!(chars[j], '=' | ':') {
+                        out.push_str("<redacted>");
+                        j += 1;
+                        while j < chars.len() && matches!(chars[j], ' ' | '\t' | '"' | '\'') {
+                            j += 1;
+                        }
+                        while j < chars.len()
+                            && !matches!(chars[j], ',' | '"' | '\'' | '\n' | '\r' | '}')
+                        {
+                            j += 1;
+                        }
+                        i = j;
+                        masked = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !masked {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn model_capability_json(model: &ModelCapabilities) -> Value {
+    json!({
+        "id": model.id,
+        "display_name": model.display_name,
+        "owned_by": model.owned_by,
+        "tool_call": model.tool_call,
+        "reasoning": model.reasoning,
+        "context_length": model.context_length,
+        "max_output_tokens": model.max_output_tokens,
+        "reasoning_levels": model.reasoning_levels,
+        "supported_parameters": model.supported_parameters,
+        "pricing": model.pricing,
+        "kind": model.kind,
+    })
 }
 
 fn node_runnable(node: &NodeRecord) -> bool {

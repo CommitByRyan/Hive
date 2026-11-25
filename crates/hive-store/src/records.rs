@@ -310,6 +310,136 @@ pub struct TurnUsageRecord {
     pub created_at_ms: i64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AgentMessageRole {
+    Assistant,
+    Tool,
+}
+
+impl AgentMessageRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Assistant => "assistant",
+            Self::Tool => "tool",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "assistant" => Some(Self::Assistant),
+            "tool" => Some(Self::Tool),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AgentMessageKind {
+    Text,
+    ToolCall,
+}
+
+impl AgentMessageKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::ToolCall => "tool_call",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "text" => Some(Self::Text),
+            "tool_call" => Some(Self::ToolCall),
+            _ => None,
+        }
+    }
+}
+
+/// One persisted conversation message inside an Agent turn (V7). The full
+/// assistant answer is stored verbatim in `content`; tool-call arguments are
+/// stored separately in `arguments` so the transcript can replay both shapes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentMessageRecord {
+    pub message_seq: i64,
+    pub message_id: String,
+    pub mission_id: MissionId,
+    pub node_id: NodeId,
+    pub session_id: AgentSessionId,
+    pub turn_id: TurnId,
+    pub turn_index: u32,
+    pub ordinal: u32,
+    pub kind: AgentMessageKind,
+    pub role: AgentMessageRole,
+    pub content: Option<String>,
+    pub arguments: Option<String>,
+    pub tool_call_id: Option<ToolCallId>,
+    pub tool_name: Option<String>,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NewAgentMessage<'a> {
+    pub mission_id: MissionId,
+    pub turn_id: TurnId,
+    pub ordinal: u32,
+    pub kind: AgentMessageKind,
+    pub role: AgentMessageRole,
+    pub content: Option<&'a str>,
+    pub arguments: Option<&'a str>,
+    pub tool_call_id: Option<ToolCallId>,
+    pub tool_name: Option<&'a str>,
+    pub now_ms: i64,
+}
+
+/// One message projected into a transcript turn.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TranscriptMessage {
+    pub index: u32,
+    pub kind: AgentMessageKind,
+    pub role: AgentMessageRole,
+    pub content: Option<String>,
+    pub arguments: Option<String>,
+    pub tool_call_id: Option<ToolCallId>,
+    pub tool_name: Option<String>,
+    pub created_at_ms: i64,
+}
+
+/// One turn in the transcript, ordered by its first message time.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TranscriptTurn {
+    pub turn_id: TurnId,
+    pub session_id: AgentSessionId,
+    pub node_id: NodeId,
+    pub attempt_no: AttemptNo,
+    pub turn_index: u32,
+    pub role: String,
+    pub model: String,
+    pub state: TurnState,
+    pub finish_reason: Option<String>,
+    pub tool_call_count: u32,
+    pub created_at_ms: i64,
+    pub messages: Vec<TranscriptMessage>,
+}
+
+/// A `message.user` event projected into the transcript's user timeline.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UserTranscriptMessage {
+    pub seq: u64,
+    pub mission_id: MissionId,
+    pub created_at: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TranscriptPage {
+    pub mission_id: MissionId,
+    pub last_seq: Option<u64>,
+    pub turns: Vec<TranscriptTurn>,
+    pub user_messages: Vec<UserTranscriptMessage>,
+    pub has_more: bool,
+}
+
 /// Persisted projection of a structured Handoff (PROTOCOL.md V4 contract).
 ///
 /// Structured list fields are stored as JSON text in the `handoffs` table;

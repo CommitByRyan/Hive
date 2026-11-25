@@ -14,12 +14,13 @@ use uuid::Uuid;
 
 use crate::error::{StoreError, StoreResult};
 use crate::records::{
-    AgentSessionRecord, AgentSessionState, ApprovalDecision, ApprovalInput, ApprovalRecord,
-    ArtifactRecord, BudgetDimension, BudgetLimits, BudgetRecord, BudgetSummary, HandoffRecord,
-    LeaseGuard, MissionAggregate, MissionListRecord, MissionRecord, MissionSnapshotRecord,
-    NewAgentSession, NewTurnUsage, NodeRecord, RoutineRecord, RunRecord, SideEffectState,
-    SnapshotInput, SnapshotRecord, StateSnapshotRecord, ToolAuditRecord, TurnRecord, TurnState,
-    TurnUsageRecord, UsageSource,
+    AgentMessageKind, AgentMessageRecord, AgentMessageRole, AgentSessionRecord, AgentSessionState,
+    ApprovalDecision, ApprovalInput, ApprovalRecord, ArtifactRecord, BudgetDimension, BudgetLimits,
+    BudgetRecord, BudgetSummary, HandoffRecord, LeaseGuard, MissionAggregate, MissionListRecord,
+    MissionRecord, MissionSnapshotRecord, NewAgentMessage, NewAgentSession, NewTurnUsage,
+    NodeRecord, RoutineRecord, RunRecord, SideEffectState, SnapshotInput, SnapshotRecord,
+    StateSnapshotRecord, ToolAuditRecord, TranscriptMessage, TranscriptPage, TranscriptTurn,
+    TurnRecord, TurnState, TurnUsageRecord, UsageSource, UserTranscriptMessage,
 };
 use crate::routine;
 use crate::schema;
@@ -149,7 +150,8 @@ impl Store {
                  AND updated_at_ms < ?1 \
                  AND (EXISTS (SELECT 1 FROM events WHERE events.mission_id = missions.mission_id) \
                    OR EXISTS (SELECT 1 FROM tool_audit WHERE tool_audit.mission_id = missions.mission_id) \
-                   OR EXISTS (SELECT 1 FROM snapshots WHERE snapshots.mission_id = missions.mission_id)) \
+                   OR EXISTS (SELECT 1 FROM snapshots WHERE snapshots.mission_id = missions.mission_id) \
+                   OR EXISTS (SELECT 1 FROM agent_messages WHERE agent_messages.mission_id = missions.mission_id)) \
                  ORDER BY updated_at_ms ASC",
             )?;
             let rows = stmt.query_map(params![threshold_ms], |row| row.get::<_, String>(0))?;
@@ -294,6 +296,10 @@ impl Store {
         )?;
         tx.execute(
             "DELETE FROM snapshots WHERE mission_id = ?1",
+            params![mission_id.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM agent_messages WHERE mission_id = ?1",
             params![mission_id.to_string()],
         )?;
         tx.commit()?;
@@ -1738,6 +1744,101 @@ impl Store {
         Ok(out)
     }
 
+    /// Persist one full conversation message inside an Agent turn. Unlike the
+    /// bounded `turns.output_preview`, assistant `content` is stored verbatim
+    /// and tool-call `arguments` are stored separately.
+    pub fn insert_agent_message(
+        &mut self,
+        input: &NewAgentMessage<'_>,
+    ) -> StoreResult<AgentMessageRecord> {
+        let (content, arguments) = validate_agent_message_fields(input)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let turn = query_turn(&tx, input.turn_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("turn {}", input.turn_id)))?;
+        let node = query_node(&tx, turn.node_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("node {}", turn.node_id)))?;
+        if node.mission_id != input.mission_id {
+            return Err(StoreError::Conflict(
+                "agent message mission does not match its turn node".to_owned(),
+            ));
+        }
+        let message_id = Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO agent_messages (message_id, mission_id, node_id, session_id, turn_id, turn_index, ordinal, kind, role, content, arguments, tool_call_id, tool_name, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                message_id,
+                input.mission_id.to_string(),
+                turn.node_id.to_string(),
+                turn.session_id.to_string(),
+                turn.turn_id.to_string(),
+                turn.turn_index,
+                input.ordinal,
+                input.kind.as_str(),
+                input.role.as_str(),
+                content,
+                arguments,
+                input.tool_call_id.map(|id| id.to_string()),
+                input.tool_name,
+                input.now_ms,
+            ],
+        )?;
+        let message_seq = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(AgentMessageRecord {
+            message_seq,
+            message_id,
+            mission_id: input.mission_id,
+            node_id: turn.node_id,
+            session_id: turn.session_id,
+            turn_id: turn.turn_id,
+            turn_index: turn.turn_index,
+            ordinal: input.ordinal,
+            kind: input.kind,
+            role: input.role,
+            content: content.clone(),
+            arguments: arguments.clone(),
+            tool_call_id: input.tool_call_id,
+            tool_name: input.tool_name.map(str::to_owned),
+            created_at_ms: input.now_ms,
+        })
+    }
+
+    /// Read a Mission transcript: turns are paginated by offset and each turn
+    /// carries its ordered messages; `message.user` events are projected as a
+    /// full `user_messages` list.
+    pub fn read_transcript(
+        &self,
+        mission_id: MissionId,
+        turn_offset: u64,
+        turn_limit: u64,
+    ) -> StoreResult<TranscriptPage> {
+        let turn_offset = i64::try_from(turn_offset)
+            .map_err(|_| StoreError::Conflict("turn_offset too large".to_owned()))?;
+        let turn_limit = i64::try_from(turn_limit)
+            .map_err(|_| StoreError::Conflict("turn_limit too large".to_owned()))?;
+        let tx = self.conn.unchecked_transaction()?;
+        let raw_turns = query_transcript_turns(&tx, mission_id, turn_limit + 1, turn_offset)?;
+        let has_more = raw_turns.len() as i64 > turn_limit;
+        let mut turns = Vec::new();
+        for raw in raw_turns.into_iter().take(turn_limit as usize) {
+            let mut turn = parse_transcript_turn(raw)?;
+            turn.messages = query_turn_messages(&tx, turn.turn_id)?;
+            turns.push(turn);
+        }
+        let user_messages = query_user_messages(&tx, mission_id)?;
+        let last_seq = latest_seq_on(&tx)?;
+        tx.commit()?;
+        Ok(TranscriptPage {
+            mission_id,
+            last_seq,
+            turns,
+            user_messages,
+            has_more,
+        })
+    }
+
     /// Create or update a budget allocation row without touching `consumed`.
     pub fn set_budget(
         &mut self,
@@ -3107,6 +3208,204 @@ fn parse_artifact(raw: ArtifactRow) -> StoreResult<ArtifactRecord> {
     })
 }
 
+fn validate_agent_message_fields(
+    input: &NewAgentMessage<'_>,
+) -> StoreResult<(Option<String>, Option<String>)> {
+    match input.kind {
+        AgentMessageKind::Text => {
+            let content = input
+                .content
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    StoreError::Conflict("text agent message requires content".to_owned())
+                })?;
+            if input.arguments.is_some() {
+                return Err(StoreError::Conflict(
+                    "text agent message must not carry arguments".to_owned(),
+                ));
+            }
+            Ok((Some(content.to_owned()), None))
+        }
+        AgentMessageKind::ToolCall => {
+            if input.content.is_some() {
+                return Err(StoreError::Conflict(
+                    "tool_call agent message must not carry content".to_owned(),
+                ));
+            }
+            let arguments = input
+                .arguments
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    StoreError::Conflict("tool_call agent message requires arguments".to_owned())
+                })?;
+            if input.tool_call_id.is_none()
+                || input.tool_name.map(str::trim).unwrap_or("").is_empty()
+            {
+                return Err(StoreError::Conflict(
+                    "tool_call agent message requires tool_call_id and tool_name".to_owned(),
+                ));
+            }
+            Ok((None, Some(arguments.to_owned())))
+        }
+    }
+}
+
+type RawTranscriptTurn = (
+    String,
+    String,
+    String,
+    u32,
+    u32,
+    String,
+    String,
+    Option<String>,
+    u32,
+    i64,
+    String,
+    i64,
+);
+
+fn query_transcript_turns(
+    conn: &Connection,
+    mission_id: MissionId,
+    limit: i64,
+    offset: i64,
+) -> StoreResult<Vec<RawTranscriptTurn>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.turn_id, t.session_id, t.node_id, t.attempt_no, t.turn_index, \
+                t.request_model, t.state, t.finish_reason, t.tool_call_count, t.created_at_ms, \
+                s.role, \
+                COALESCE((SELECT MIN(am.created_at_ms) FROM agent_messages am \
+                          WHERE am.turn_id = t.turn_id), t.created_at_ms) AS turn_created_at_ms \
+         FROM turns t \
+         JOIN agent_sessions s ON s.session_id = t.session_id \
+         JOIN nodes n ON n.node_id = t.node_id \
+         WHERE n.mission_id = ?1 \
+         ORDER BY turn_created_at_ms ASC, t.turn_index ASC, t.turn_id ASC \
+         LIMIT ?2 OFFSET ?3",
+    )?;
+    let rows = stmt.query_map(params![mission_id.to_string(), limit, offset], |row| {
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+            row.get(5)?,
+            row.get(6)?,
+            row.get(7)?,
+            row.get(8)?,
+            row.get(9)?,
+            row.get(10)?,
+            row.get(11)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn parse_transcript_turn(raw: RawTranscriptTurn) -> StoreResult<TranscriptTurn> {
+    let (
+        turn_id,
+        session_id,
+        node_id,
+        attempt_no,
+        turn_index,
+        model,
+        state,
+        finish_reason,
+        tool_call_count,
+        _created_at_ms,
+        role,
+        turn_created_at_ms,
+    ) = raw;
+    Ok(TranscriptTurn {
+        turn_id: TurnId::parse(&turn_id)?,
+        session_id: AgentSessionId::parse(&session_id)?,
+        node_id: NodeId::parse(&node_id)?,
+        attempt_no: AttemptNo::new(attempt_no)?,
+        turn_index,
+        role,
+        model,
+        state: TurnState::parse(&state)
+            .ok_or_else(|| StoreError::Conflict(format!("unknown turn state {state}")))?,
+        finish_reason,
+        tool_call_count,
+        created_at_ms: turn_created_at_ms,
+        messages: Vec::new(),
+    })
+}
+
+fn query_turn_messages(conn: &Connection, turn_id: TurnId) -> StoreResult<Vec<TranscriptMessage>> {
+    let mut stmt = conn.prepare(
+        "SELECT ordinal, kind, role, content, arguments, tool_call_id, tool_name, created_at_ms \
+         FROM agent_messages WHERE turn_id = ?1 ORDER BY ordinal ASC",
+    )?;
+    let rows = stmt.query_map(params![turn_id.to_string()], |row| {
+        Ok((
+            row.get::<_, u32>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, Option<String>>(6)?,
+            row.get::<_, i64>(7)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (index, kind, role, content, arguments, tool_call_id, tool_name, created_at_ms) = row?;
+        out.push(TranscriptMessage {
+            index,
+            kind: AgentMessageKind::parse(&kind)
+                .ok_or_else(|| StoreError::Conflict(format!("unknown message kind {kind}")))?,
+            role: AgentMessageRole::parse(&role)
+                .ok_or_else(|| StoreError::Conflict(format!("unknown message role {role}")))?,
+            content,
+            arguments,
+            tool_call_id: tool_call_id.map(|id| ToolCallId::parse(&id)).transpose()?,
+            tool_name,
+            created_at_ms,
+        });
+    }
+    Ok(out)
+}
+
+fn query_user_messages(
+    conn: &Connection,
+    mission_id: MissionId,
+) -> StoreResult<Vec<UserTranscriptMessage>> {
+    let mut stmt = conn.prepare(
+        "SELECT envelope_json FROM events WHERE mission_id = ?1 AND kind = 'message.user' ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![mission_id.to_string()], |row| {
+        row.get::<_, String>(0)
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let envelope: EventEnvelope = serde_json::from_str(&row?)?;
+        let content = envelope
+            .payload
+            .get("content")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        out.push(UserTranscriptMessage {
+            seq: envelope.seq,
+            mission_id: envelope.mission_id,
+            created_at: envelope.created_at,
+            content,
+        });
+    }
+    Ok(out)
+}
+
 fn query_messages(conn: &Connection, mission_id: MissionId) -> StoreResult<Vec<EventEnvelope>> {
     let mut stmt = conn.prepare(
         "SELECT envelope_json FROM events WHERE mission_id = ?1 AND kind = 'message.user' ORDER BY seq ASC",
@@ -4120,9 +4419,10 @@ mod tests {
     use super::{RoutineFireOutcome, Store, DEFAULT_RETENTION_DAYS};
     use crate::error::StoreError;
     use crate::records::{
-        can_retry, AgentSessionState, ApprovalDecision, ApprovalInput, BudgetDimension,
-        BudgetLimits, LeaseGuard, MissionRecord, NewAgentSession, NewTurnUsage, NodeRecord,
-        RunRecord, SnapshotInput, TurnState, UsageSource,
+        can_retry, AgentMessageKind, AgentMessageRole, AgentSessionState, ApprovalDecision,
+        ApprovalInput, BudgetDimension, BudgetLimits, LeaseGuard, MissionRecord, NewAgentMessage,
+        NewAgentSession, NewTurnUsage, NodeRecord, RunRecord, SnapshotInput, TurnState,
+        UsageSource,
     };
     use crate::schema::{BUSY_TIMEOUT_MS, SCHEMA_VERSION, V1_SCHEMA};
     use crate::{MAX_SEQ, SNAPSHOT_SCHEMA_VERSION};
@@ -4891,23 +5191,23 @@ mod tests {
     }
 
     #[test]
-    fn fresh_database_has_v6_tables() {
+    fn fresh_database_has_v7_tables() {
         let store = Store::open_in_memory().expect("store");
-        assert_eq!(store.schema_version().expect("version"), 6);
+        assert_eq!(store.schema_version().expect("version"), 7);
         let tables: i64 = store
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('tool_calls','artifacts','tool_audit','agent_sessions','turns','turn_usage','handoffs','budgets','routines','routine_fires')",
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('tool_calls','artifacts','tool_audit','agent_sessions','turns','turn_usage','handoffs','budgets','routines','routine_fires','agent_messages')",
                 [],
                 |row| row.get(0),
             )
             .expect("table count");
-        assert_eq!(tables, 10);
+        assert_eq!(tables, 11);
     }
 
     #[test]
-    fn v1_database_migrates_to_v6_and_preserves_rows() {
-        let dir = TempDir::new("v1-to-v6");
+    fn v1_database_migrates_to_v7_and_preserves_rows() {
+        let dir = TempDir::new("v1-to-v7");
         let path = dir.path().join("hive.db");
         let mission_id = MissionId::new();
 
@@ -4923,7 +5223,7 @@ mod tests {
         }
 
         let store = Store::open(&path).expect("migrate");
-        assert_eq!(store.schema_version().expect("version"), 6);
+        assert_eq!(store.schema_version().expect("version"), 7);
         let mission = store
             .get_mission(mission_id)
             .expect("mission")
@@ -4932,19 +5232,19 @@ mod tests {
         let tables: i64 = store
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('tool_calls','artifacts','tool_audit','agent_sessions','turns','turn_usage','handoffs','budgets','routines','routine_fires')",
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('tool_calls','artifacts','tool_audit','agent_sessions','turns','turn_usage','handoffs','budgets','routines','routine_fires','agent_messages')",
                 [],
                 |row| row.get(0),
             )
             .expect("table count");
-        assert_eq!(tables, 10);
+        assert_eq!(tables, 11);
     }
 
     #[test]
-    fn v2_database_migrates_to_v6_and_preserves_rows() {
+    fn v2_database_migrates_to_v7_and_preserves_rows() {
         use crate::schema::V2_SCHEMA;
 
-        let dir = TempDir::new("v2-to-v6");
+        let dir = TempDir::new("v2-to-v7");
         let path = dir.path().join("hive.db");
         let mission_id = MissionId::new();
         let run_id = RunId::new();
@@ -4984,7 +5284,7 @@ mod tests {
         }
 
         let store = Store::open(&path).expect("migrate");
-        assert_eq!(store.schema_version().expect("version"), 6);
+        assert_eq!(store.schema_version().expect("version"), 7);
         assert_eq!(
             store
                 .get_mission(mission_id)
@@ -5010,10 +5310,10 @@ mod tests {
     }
 
     #[test]
-    fn v3_database_migrates_to_v6_and_preserves_rows() {
+    fn v3_database_migrates_to_v7_and_preserves_rows() {
         use crate::schema::{V2_SCHEMA, V3_SCHEMA};
 
-        let dir = TempDir::new("v3-to-v6");
+        let dir = TempDir::new("v3-to-v7");
         let path = dir.path().join("hive.db");
         let mission_id = MissionId::new();
         let run_id = RunId::new();
@@ -5054,7 +5354,7 @@ mod tests {
         }
 
         let store = Store::open(&path).expect("migrate");
-        assert_eq!(store.schema_version().expect("version"), 6);
+        assert_eq!(store.schema_version().expect("version"), 7);
         assert_eq!(
             store
                 .get_mission(mission_id)
@@ -5076,10 +5376,10 @@ mod tests {
     }
 
     #[test]
-    fn v4_database_migrates_to_v6_and_preserves_rows() {
+    fn v4_database_migrates_to_v7_and_preserves_rows() {
         use crate::schema::{V2_SCHEMA, V3_SCHEMA, V4_SCHEMA};
 
-        let dir = TempDir::new("v4-to-v6");
+        let dir = TempDir::new("v4-to-v7");
         let path = dir.path().join("hive.db");
         let mission_id = MissionId::new();
         let run_id = RunId::new();
@@ -5110,7 +5410,7 @@ mod tests {
         }
 
         let store = Store::open(&path).expect("migrate");
-        assert_eq!(store.schema_version().expect("version"), 6);
+        assert_eq!(store.schema_version().expect("version"), 7);
         assert_eq!(
             store
                 .get_mission(mission_id)
@@ -6130,10 +6430,10 @@ mod tests {
     }
 
     #[test]
-    fn v5_database_migrates_to_v6_and_preserves_rows() {
+    fn v5_database_migrates_to_v7_and_preserves_rows() {
         use crate::schema::{V2_SCHEMA, V3_SCHEMA, V4_SCHEMA, V5_SCHEMA};
 
-        let dir = TempDir::new("v5-to-v6");
+        let dir = TempDir::new("v5-to-v7");
         let path = dir.path().join("hive.db");
         let mission_id = MissionId::new();
 
@@ -6158,7 +6458,7 @@ mod tests {
         }
 
         let store = Store::open(&path).expect("migrate");
-        assert_eq!(store.schema_version().expect("version"), 6);
+        assert_eq!(store.schema_version().expect("version"), 7);
         assert_eq!(
             store
                 .get_mission(mission_id)
@@ -6199,6 +6499,331 @@ mod tests {
                 .expect("fires"),
             0
         );
+    }
+
+    #[test]
+    fn v6_database_migrates_to_v7_and_preserves_rows() {
+        use crate::schema::{V2_SCHEMA, V3_SCHEMA, V4_SCHEMA, V5_SCHEMA, V6_SCHEMA};
+
+        let dir = TempDir::new("v6-to-v7");
+        let path = dir.path().join("hive.db");
+        let mission_id = MissionId::new();
+
+        {
+            let conn = rusqlite::Connection::open(&path).expect("raw conn");
+            conn.execute_batch(V1_SCHEMA).expect("v1");
+            conn.execute_batch(V2_SCHEMA).expect("v2");
+            conn.execute_batch(V3_SCHEMA).expect("v3");
+            conn.execute_batch(V4_SCHEMA).expect("v4");
+            conn.execute_batch(V5_SCHEMA).expect("v5");
+            conn.execute_batch(V6_SCHEMA).expect("v6");
+            conn.execute(
+                "INSERT INTO missions (mission_id, state, title, goal, created_at_ms, updated_at_ms) VALUES (?1, 'queued', 'kept', 'goal', 1, 1)",
+                rusqlite::params![mission_id.to_string()],
+            )
+            .expect("mission");
+            conn.execute(
+                "INSERT INTO routines (routine_id, name, goal, schedule, enabled, timezone, last_run_ms, next_run_ms, created_at_ms, updated_at_ms) VALUES ('rt_seed', 'n', 'g', 'hourly', 1, 'Asia/Shanghai', NULL, 1, 1, 1)",
+                [],
+            )
+            .expect("routine");
+            conn.pragma_update(None, "user_version", 6).expect("set v6");
+        }
+
+        let store = Store::open(&path).expect("migrate");
+        assert_eq!(store.schema_version().expect("version"), 7);
+        assert_eq!(
+            store
+                .get_mission(mission_id)
+                .expect("mission")
+                .expect("preserved")
+                .title,
+            "kept"
+        );
+        let routines: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM routines", [], |row| row.get(0))
+            .expect("routines");
+        assert_eq!(routines, 1);
+        let agent_messages: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM agent_messages", [], |row| row.get(0))
+            .expect("agent messages");
+        assert_eq!(agent_messages, 0);
+    }
+
+    #[test]
+    fn agent_messages_replay_full_turn_content_in_transcript() {
+        let (mut store, mission, run, node) = setup();
+        let session = store
+            .create_agent_session(&NewAgentSession {
+                mission_id: mission.mission_id,
+                run_id: Some(run.run_id),
+                node_id: node.node_id,
+                role: "worker",
+                model: "auto/auto",
+                system_prompt: "",
+                now_ms: 1,
+            })
+            .expect("session");
+        let turn = store
+            .start_turn(
+                session.session_id,
+                node.node_id,
+                AttemptNo::FIRST,
+                1,
+                "auto/auto",
+                2,
+            )
+            .expect("turn");
+
+        store
+            .append_event(&EventInput {
+                event_id: EventId::new(),
+                kind: EventKind::MessageUser,
+                mission_id: mission.mission_id,
+                run_id: None,
+                node_id: None,
+                session_id: None,
+                attempt_no: None,
+                trace_id: None,
+                payload: serde_json::json!({ "content": "user requirement" }),
+            })
+            .expect("user event");
+
+        let tool_call_id = ToolCallId::new();
+        store
+            .insert_agent_message(&NewAgentMessage {
+                mission_id: mission.mission_id,
+                turn_id: turn.turn_id,
+                ordinal: 0,
+                kind: AgentMessageKind::Text,
+                role: AgentMessageRole::Assistant,
+                content: Some("I will read it now"),
+                arguments: None,
+                tool_call_id: None,
+                tool_name: None,
+                now_ms: 10,
+            })
+            .expect("assistant text");
+        store
+            .insert_agent_message(&NewAgentMessage {
+                mission_id: mission.mission_id,
+                turn_id: turn.turn_id,
+                ordinal: 1,
+                kind: AgentMessageKind::ToolCall,
+                role: AgentMessageRole::Assistant,
+                content: None,
+                arguments: Some("{\"path\":\"a.txt\"}"),
+                tool_call_id: Some(tool_call_id),
+                tool_name: Some("fs.read"),
+                now_ms: 11,
+            })
+            .expect("tool call");
+        store
+            .insert_agent_message(&NewAgentMessage {
+                mission_id: mission.mission_id,
+                turn_id: turn.turn_id,
+                ordinal: 2,
+                kind: AgentMessageKind::Text,
+                role: AgentMessageRole::Tool,
+                content: Some("file contents"),
+                arguments: None,
+                tool_call_id: Some(tool_call_id),
+                tool_name: Some("fs.read"),
+                now_ms: 12,
+            })
+            .expect("tool result");
+
+        let page = store
+            .read_transcript(mission.mission_id, 0, 100)
+            .expect("transcript");
+        assert_eq!(page.turns.len(), 1);
+        assert_eq!(page.user_messages.len(), 1);
+        assert!(!page.has_more);
+        assert_eq!(page.user_messages[0].content, "user requirement");
+        let turn = &page.turns[0];
+        assert_eq!(turn.created_at_ms, 10);
+        assert_eq!(turn.model, "auto/auto");
+        assert_eq!(turn.state, TurnState::Started);
+        assert_eq!(turn.messages.len(), 3);
+        assert_eq!(turn.messages[0].kind, AgentMessageKind::Text);
+        assert_eq!(turn.messages[0].role, AgentMessageRole::Assistant);
+        assert_eq!(
+            turn.messages[0].content.as_deref(),
+            Some("I will read it now")
+        );
+        assert_eq!(turn.messages[1].kind, AgentMessageKind::ToolCall);
+        assert_eq!(
+            turn.messages[1].arguments.as_deref(),
+            Some("{\"path\":\"a.txt\"}")
+        );
+        assert_eq!(turn.messages[1].tool_call_id.as_ref(), Some(&tool_call_id));
+        assert_eq!(turn.messages[2].kind, AgentMessageKind::Text);
+        assert_eq!(turn.messages[2].role, AgentMessageRole::Tool);
+        assert_eq!(turn.messages[2].content.as_deref(), Some("file contents"));
+    }
+
+    #[test]
+    fn transcript_paginates_turns_with_offset() {
+        let (mut store, mission, run, node) = setup();
+        let session = store
+            .create_agent_session(&NewAgentSession {
+                mission_id: mission.mission_id,
+                run_id: Some(run.run_id),
+                node_id: node.node_id,
+                role: "worker",
+                model: "auto/auto",
+                system_prompt: "",
+                now_ms: 1,
+            })
+            .expect("session");
+        let turn = store
+            .start_turn(
+                session.session_id,
+                node.node_id,
+                AttemptNo::FIRST,
+                1,
+                "auto/auto",
+                2,
+            )
+            .expect("turn1");
+        let turn2 = store
+            .start_turn(
+                session.session_id,
+                node.node_id,
+                AttemptNo::FIRST,
+                2,
+                "auto/auto",
+                3,
+            )
+            .expect("turn2");
+
+        store
+            .insert_agent_message(&NewAgentMessage {
+                mission_id: mission.mission_id,
+                turn_id: turn.turn_id,
+                ordinal: 0,
+                kind: AgentMessageKind::Text,
+                role: AgentMessageRole::Assistant,
+                content: Some("a0"),
+                arguments: None,
+                tool_call_id: None,
+                tool_name: None,
+                now_ms: 10,
+            })
+            .expect("a0");
+        store
+            .insert_agent_message(&NewAgentMessage {
+                mission_id: mission.mission_id,
+                turn_id: turn2.turn_id,
+                ordinal: 0,
+                kind: AgentMessageKind::Text,
+                role: AgentMessageRole::Assistant,
+                content: Some("a1"),
+                arguments: None,
+                tool_call_id: None,
+                tool_name: None,
+                now_ms: 20,
+            })
+            .expect("a1");
+
+        let first = store
+            .read_transcript(mission.mission_id, 0, 1)
+            .expect("first page");
+        assert_eq!(first.turns.len(), 1);
+        assert!(first.has_more);
+        assert_eq!(first.turns[0].messages[0].content.as_deref(), Some("a0"));
+
+        let second = store
+            .read_transcript(mission.mission_id, 1, 1)
+            .expect("second page");
+        assert_eq!(second.turns.len(), 1);
+        assert!(!second.has_more);
+        assert_eq!(second.turns[0].messages[0].content.as_deref(), Some("a1"));
+    }
+
+    #[test]
+    fn insert_agent_message_rejects_invalid_fields_or_mismatched_mission() {
+        let (mut store, mission, run, node) = setup();
+        let session = store
+            .create_agent_session(&NewAgentSession {
+                mission_id: mission.mission_id,
+                run_id: Some(run.run_id),
+                node_id: node.node_id,
+                role: "worker",
+                model: "auto/auto",
+                system_prompt: "",
+                now_ms: 1,
+            })
+            .expect("session");
+        let turn = store
+            .start_turn(
+                session.session_id,
+                node.node_id,
+                AttemptNo::FIRST,
+                1,
+                "auto/auto",
+                2,
+            )
+            .expect("turn");
+
+        let no_content = store.insert_agent_message(&NewAgentMessage {
+            mission_id: mission.mission_id,
+            turn_id: turn.turn_id,
+            ordinal: 0,
+            kind: AgentMessageKind::Text,
+            role: AgentMessageRole::Assistant,
+            content: Some("   "),
+            arguments: None,
+            tool_call_id: None,
+            tool_name: None,
+            now_ms: 3,
+        });
+        assert!(matches!(no_content, Err(StoreError::Conflict(_))));
+
+        let no_arguments = store.insert_agent_message(&NewAgentMessage {
+            mission_id: mission.mission_id,
+            turn_id: turn.turn_id,
+            ordinal: 0,
+            kind: AgentMessageKind::ToolCall,
+            role: AgentMessageRole::Assistant,
+            content: None,
+            arguments: Some("   "),
+            tool_call_id: Some(ToolCallId::new()),
+            tool_name: Some("fs.read"),
+            now_ms: 3,
+        });
+        assert!(matches!(no_arguments, Err(StoreError::Conflict(_))));
+
+        let no_tool_id = store.insert_agent_message(&NewAgentMessage {
+            mission_id: mission.mission_id,
+            turn_id: turn.turn_id,
+            ordinal: 0,
+            kind: AgentMessageKind::ToolCall,
+            role: AgentMessageRole::Assistant,
+            content: None,
+            arguments: Some("{}"),
+            tool_call_id: None,
+            tool_name: Some("fs.read"),
+            now_ms: 3,
+        });
+        assert!(matches!(no_tool_id, Err(StoreError::Conflict(_))));
+
+        let other = store.create_mission("other", "g", 0).expect("other");
+        let mismatch = store.insert_agent_message(&NewAgentMessage {
+            mission_id: other.mission_id,
+            turn_id: turn.turn_id,
+            ordinal: 0,
+            kind: AgentMessageKind::Text,
+            role: AgentMessageRole::Assistant,
+            content: Some("x"),
+            arguments: None,
+            tool_call_id: None,
+            tool_name: None,
+            now_ms: 3,
+        });
+        assert!(matches!(mismatch, Err(StoreError::Conflict(_))));
     }
 
     #[test]

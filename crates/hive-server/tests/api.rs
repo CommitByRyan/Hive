@@ -667,3 +667,285 @@ async fn list_update_and_delete_routine() {
         0
     );
 }
+
+#[tokio::test]
+async fn models_returns_public_capabilities_without_secrets() {
+    let catalog = ModelCatalog::from_entries(vec![ModelEntry {
+        id: "mock-model".to_owned(),
+        display_name: Some("Mock".to_owned()),
+        owned_by: Some("vendor".to_owned()),
+        tool_call: Some(true),
+        reasoning: Some(true),
+        context_length: Some(128_000),
+        max_output_tokens: Some(32_000),
+        reasoning_levels: vec!["low".to_owned(), "high".to_owned()],
+        supported_parameters: vec!["temperature".to_owned()],
+        pricing: Some(json!({"input": 0.1, "output": 0.4, "currency": "USD"})),
+        kind: Some("chat".to_owned()),
+        native_endpoints: Some(json!(["chat"])),
+        modalities: Some(json!(["text"])),
+        ..ModelEntry::default()
+    }]);
+    let app = app_with_catalog(catalog);
+    let response = app.oneshot(get("/api/models")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    let models = body["models"].as_array().unwrap();
+    assert_eq!(models.len(), 1);
+    let model = &models[0];
+    assert_eq!(model["id"], "mock-model");
+    assert_eq!(model["display_name"], "Mock");
+    assert_eq!(model["owned_by"], "vendor");
+    assert_eq!(model["tool_call"], true);
+    assert_eq!(model["reasoning"], true);
+    assert_eq!(model["context_length"], 128_000);
+    assert_eq!(model["max_output_tokens"], 32_000);
+    assert_eq!(model["pricing"]["currency"], "USD");
+    assert!(model.get("native_endpoints").is_none());
+    assert!(model.get("modalities").is_none());
+    assert_eq!(body["count"], 1);
+    assert!(body["generated_at_ms"].as_i64().unwrap() > 0);
+    let text = body.to_string();
+    for banned in ["api_key", "base_url", "Authorization"] {
+        assert!(!text.contains(banned), "leaked {banned}");
+    }
+}
+
+#[tokio::test]
+async fn transcript_replays_merges_paginates_and_redacts_tool_content() {
+    use hive_store::{AgentMessageKind, AgentMessageRole, NewAgentMessage, NewAgentSession};
+    use hive_types::{AttemptNo, EventId, EventInput, EventKind, ToolCallId};
+
+    let mut store = Store::open_in_memory().expect("store");
+    let mission = store.create_mission("m", "g", 0).expect("mission");
+    let run = store.create_run(mission.mission_id, 0).expect("run");
+    let node = store
+        .add_node(mission.mission_id, run.run_id, 3, 0)
+        .expect("node");
+    let session = store
+        .create_agent_session(&NewAgentSession {
+            mission_id: mission.mission_id,
+            run_id: Some(run.run_id),
+            node_id: node.node_id,
+            role: "worker",
+            model: "auto/auto",
+            system_prompt: "",
+            now_ms: 1,
+        })
+        .expect("session");
+    let turn = store
+        .start_turn(
+            session.session_id,
+            node.node_id,
+            AttemptNo::FIRST,
+            1,
+            "auto/auto",
+            2,
+        )
+        .expect("turn");
+
+    store
+        .append_event(&EventInput {
+            event_id: EventId::new(),
+            kind: EventKind::MessageUser,
+            mission_id: mission.mission_id,
+            run_id: None,
+            node_id: None,
+            session_id: None,
+            attempt_no: None,
+            trace_id: None,
+            payload: json!({ "content": "hello" }),
+        })
+        .expect("user event");
+    let tool_call_id = ToolCallId::new();
+    store
+        .insert_agent_message(&NewAgentMessage {
+            mission_id: mission.mission_id,
+            turn_id: turn.turn_id,
+            ordinal: 0,
+            kind: AgentMessageKind::Text,
+            role: AgentMessageRole::Assistant,
+            content: Some("the full answer"),
+            arguments: None,
+            tool_call_id: None,
+            tool_name: None,
+            now_ms: 10,
+        })
+        .expect("assistant");
+    store
+        .insert_agent_message(&NewAgentMessage {
+            mission_id: mission.mission_id,
+            turn_id: turn.turn_id,
+            ordinal: 1,
+            kind: AgentMessageKind::ToolCall,
+            role: AgentMessageRole::Assistant,
+            content: None,
+            arguments: Some("{\"api_key\":\"abc123\"}"),
+            tool_call_id: Some(tool_call_id),
+            tool_name: Some("fs.read"),
+            now_ms: 11,
+        })
+        .expect("tool call");
+    let tool_output = "x".repeat(600) + " token=SUPERSECRET";
+    store
+        .insert_agent_message(&NewAgentMessage {
+            mission_id: mission.mission_id,
+            turn_id: turn.turn_id,
+            ordinal: 2,
+            kind: AgentMessageKind::Text,
+            role: AgentMessageRole::Tool,
+            content: Some(&tool_output),
+            arguments: None,
+            tool_call_id: Some(ToolCallId::new()),
+            tool_name: Some("fs.read"),
+            now_ms: 12,
+        })
+        .expect("tool result");
+
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    );
+    let app = build_router(state);
+    let uri = format!(
+        "/api/missions/{}/transcript?turn_limit=50",
+        mission.mission_id
+    );
+    let response = app.oneshot(get(&uri)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["mission_id"], mission.mission_id.to_string());
+    assert_eq!(body["schema_version"], 1);
+    assert!(body["last_seq"].as_u64().is_some());
+    assert_eq!(body["user_messages"].as_array().unwrap().len(), 1);
+    assert_eq!(body["user_messages"][0]["content"], "hello");
+    let turns = body["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 1);
+    let turn = &turns[0];
+    assert_eq!(turn["model"], "auto/auto");
+    assert_eq!(turn["messages"].as_array().unwrap().len(), 3);
+    let messages = turn["messages"].as_array().unwrap();
+    assert_eq!(messages[0]["kind"], "text");
+    assert_eq!(messages[0]["role"], "assistant");
+    assert_eq!(messages[0]["content"], "the full answer");
+    assert_eq!(messages[1]["kind"], "tool_call");
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["tool_name"], "fs.read");
+    let arguments = messages[1]["arguments"].as_str().unwrap();
+    assert!(arguments.contains("<redacted>"));
+    assert!(!arguments.contains("abc123"));
+    assert_eq!(messages[2]["kind"], "text");
+    assert_eq!(messages[2]["role"], "tool");
+    let tool_content = messages[2]["content"].as_str().unwrap();
+    assert_eq!(tool_content.chars().count(), 512);
+    assert!(!tool_content.contains("SUPERSECRET"));
+    assert_eq!(body["has_more"], false);
+    assert!(body["next_turn_offset"].is_null());
+}
+
+#[tokio::test]
+async fn transcript_paginates_with_turn_offset() {
+    use hive_store::{AgentMessageKind, AgentMessageRole, NewAgentMessage, NewAgentSession};
+    use hive_types::AttemptNo;
+
+    let mut store = Store::open_in_memory().expect("store");
+    let mission = store.create_mission("m", "g", 0).expect("mission");
+    let run = store.create_run(mission.mission_id, 0).expect("run");
+    let node = store
+        .add_node(mission.mission_id, run.run_id, 3, 0)
+        .expect("node");
+    let session = store
+        .create_agent_session(&NewAgentSession {
+            mission_id: mission.mission_id,
+            run_id: Some(run.run_id),
+            node_id: node.node_id,
+            role: "worker",
+            model: "auto/auto",
+            system_prompt: "",
+            now_ms: 1,
+        })
+        .expect("session");
+    let turn = store
+        .start_turn(
+            session.session_id,
+            node.node_id,
+            AttemptNo::FIRST,
+            1,
+            "auto/auto",
+            2,
+        )
+        .expect("turn1");
+    let turn2 = store
+        .start_turn(
+            session.session_id,
+            node.node_id,
+            AttemptNo::FIRST,
+            2,
+            "auto/auto",
+            3,
+        )
+        .expect("turn2");
+    store
+        .insert_agent_message(&NewAgentMessage {
+            mission_id: mission.mission_id,
+            turn_id: turn.turn_id,
+            ordinal: 0,
+            kind: AgentMessageKind::Text,
+            role: AgentMessageRole::Assistant,
+            content: Some("a0"),
+            arguments: None,
+            tool_call_id: None,
+            tool_name: None,
+            now_ms: 10,
+        })
+        .expect("a0");
+    store
+        .insert_agent_message(&NewAgentMessage {
+            mission_id: mission.mission_id,
+            turn_id: turn2.turn_id,
+            ordinal: 0,
+            kind: AgentMessageKind::Text,
+            role: AgentMessageRole::Assistant,
+            content: Some("a1"),
+            arguments: None,
+            tool_call_id: None,
+            tool_name: None,
+            now_ms: 20,
+        })
+        .expect("a1");
+
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    );
+    let app = build_router(state);
+
+    let uri = format!(
+        "/api/missions/{}/transcript?turn_limit=1",
+        mission.mission_id
+    );
+    let first = app.clone().oneshot(get(&uri)).await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let first_body = json_body(first).await;
+    assert_eq!(first_body["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(first_body["turns"][0]["messages"][0]["content"], "a0");
+    assert_eq!(first_body["has_more"], true);
+    assert_eq!(first_body["next_turn_offset"], 1);
+
+    let second_uri = format!(
+        "/api/missions/{}/transcript?turn_limit=1&turn_offset={}",
+        mission.mission_id, 1
+    );
+    let second = app.oneshot(get(&second_uri)).await.unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    let second_body = json_body(second).await;
+    assert_eq!(second_body["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(second_body["turns"][0]["messages"][0]["content"], "a1");
+    assert_eq!(second_body["has_more"], false);
+}

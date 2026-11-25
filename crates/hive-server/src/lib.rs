@@ -25,12 +25,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health/live", get(routes::health_live))
         .route("/health/ready", get(routes::health_ready))
         .route("/state", get(routes::state))
+        .route("/models", get(routes::models))
         .route(
             "/missions",
             get(routes::list_missions).post(routes::create_mission),
         )
         .route("/missions/{id}", get(routes::get_mission))
         .route("/missions/{id}/messages", post(routes::post_message))
+        .route("/missions/{id}/transcript", get(routes::transcript))
         .route("/events", get(routes::events))
         .route("/approvals/{id}", post(routes::decide_approval))
         .route("/artifacts/{id}", get(routes::get_artifact))

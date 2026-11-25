@@ -259,6 +259,17 @@ mod tests {
         conn.pragma_update(None, "user_version", 5).expect("set v5");
     }
 
+    fn create_v6_database(path: &Path) {
+        let conn = Connection::open(path).expect("open raw");
+        conn.execute_batch(crate::schema::V1_SCHEMA).expect("v1");
+        conn.execute_batch(crate::schema::V2_SCHEMA).expect("v2");
+        conn.execute_batch(crate::schema::V3_SCHEMA).expect("v3");
+        conn.execute_batch(crate::schema::V4_SCHEMA).expect("v4");
+        conn.execute_batch(crate::schema::V5_SCHEMA).expect("v5");
+        conn.execute_batch(crate::schema::V6_SCHEMA).expect("v6");
+        conn.pragma_update(None, "user_version", 6).expect("set v6");
+    }
+
     fn set_user_version(path: &Path, version: i64) {
         let conn = Connection::open(path).expect("open raw");
         conn.pragma_update(None, "user_version", version)
@@ -280,13 +291,28 @@ mod tests {
         let report = dry_run_migration(&path).expect("dry run");
         assert_eq!(report.current_version, 5);
         assert_eq!(report.target_version, SCHEMA_VERSION);
-        assert_eq!(report.pending_versions, vec![6]);
-        assert_eq!(report.final_version, 6);
+        assert_eq!(report.pending_versions, vec![6, 7]);
+        assert_eq!(report.final_version, 7);
         assert!(report.failure.is_none());
         assert!(!report.copy_retained);
         let copy = report.copy_path.expect("copy path");
         assert!(!copy.exists());
         assert_eq!(sha256(&path), before);
+    }
+
+    #[test]
+    fn dry_run_migrates_v6_database_to_v7() {
+        let dir = TempDir::new("v6");
+        let path = dir.path().join("hive.db");
+        create_v6_database(&path);
+
+        let report = dry_run_migration(&path).expect("dry run");
+        assert_eq!(report.current_version, 6);
+        assert_eq!(report.target_version, SCHEMA_VERSION);
+        assert_eq!(report.pending_versions, vec![7]);
+        assert_eq!(report.final_version, 7);
+        assert!(report.failure.is_none());
+        assert!(!report.copy_retained);
     }
 
     #[test]
@@ -321,7 +347,7 @@ mod tests {
         let report = dry_run_migration(&path).expect("dry run");
         assert!(!report.exists);
         assert_eq!(report.current_version, 0);
-        assert_eq!(report.pending_versions, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(report.pending_versions, vec![1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(report.final_version, SCHEMA_VERSION);
         assert!(report.copy_path.is_none());
         assert!(report.failure.is_none());
@@ -357,7 +383,7 @@ mod tests {
 
         let report = dry_run_migration(&path).expect("dry run");
         assert_eq!(report.current_version, 5);
-        assert_eq!(report.pending_versions, vec![6]);
+        assert_eq!(report.pending_versions, vec![6, 7]);
         assert_eq!(report.final_version, 5);
         assert!(report.failure.is_some());
         assert!(report.copy_retained);
