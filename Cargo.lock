@@ -365,6 +365,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hive-planner"
+version = "0.1.2"
+dependencies = [
+ "hive-llm",
+ "hive-runtime",
+ "hive-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "hive-platform"
 version = "0.1.2"
 dependencies = [
@@ -401,11 +413,14 @@ dependencies = [
  "axum",
  "futures-core",
  "futures-util",
+ "hive-agent",
  "hive-config",
  "hive-events",
  "hive-llm",
+ "hive-planner",
  "hive-runtime",
  "hive-store",
+ "hive-tools",
  "hive-types",
  "http-body-util",
  "rusqlite",
@@ -422,6 +437,7 @@ dependencies = [
  "hex",
  "hive-types",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2",
  "thiserror",

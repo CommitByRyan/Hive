@@ -11,6 +11,7 @@ members = [
     "crates/hive-tools",
     "crates/hive-llm",
     "crates/hive-agent",
+    "crates/hive-planner",
     "crates/hive-runtime",
     "crates/hive-workspace",
     "crates/hive-server",

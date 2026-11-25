@@ -1,0 +1,14 @@
+[package]
+name = "hive-planner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hive-llm = { path = "../hive-llm" }
+hive-runtime = { path = "../hive-runtime" }
+hive-types = { path = "../hive-types" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
