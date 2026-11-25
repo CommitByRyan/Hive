@@ -17,10 +17,11 @@ use crate::records::{
     AgentMessageKind, AgentMessageRecord, AgentMessageRole, AgentSessionRecord, AgentSessionState,
     ApprovalDecision, ApprovalInput, ApprovalRecord, ArtifactRecord, BudgetDimension, BudgetLimits,
     BudgetRecord, BudgetSummary, HandoffRecord, LeaseGuard, MissionAggregate, MissionListRecord,
-    MissionRecord, MissionSnapshotRecord, NewAgentMessage, NewAgentSession, NewTurnUsage,
-    NodeRecord, RoutineRecord, RunRecord, SideEffectState, SnapshotInput, SnapshotRecord,
-    StateSnapshotRecord, ToolAuditRecord, TranscriptMessage, TranscriptPage, TranscriptTurn,
-    TurnRecord, TurnState, TurnUsageRecord, UsageSource, UserTranscriptMessage,
+    MissionPlanInput, MissionRecord, MissionSnapshotRecord, NewAgentMessage, NewAgentSession,
+    NewTurnUsage, NodeRecord, RoutineRecord, RunRecord, RunSettlement, SideEffectState,
+    SnapshotInput, SnapshotRecord, StateSnapshotRecord, ToolAuditRecord, TranscriptMessage,
+    TranscriptPage, TranscriptTurn, TurnRecord, TurnState, TurnUsageRecord, UsageSource,
+    UserTranscriptMessage,
 };
 use crate::routine;
 use crate::schema;
@@ -473,6 +474,584 @@ impl Store {
             params![record.run_id.to_string(), mission_id.to_string(), record.state.as_str(), record.created_at_ms, record.updated_at_ms],
         )?;
         Ok(record)
+    }
+
+    pub fn append_user_message_and_queue_run(
+        &mut self,
+        mission_id: MissionId,
+        content: &str,
+        now_ms: i64,
+    ) -> StoreResult<(MissionRecord, EventEnvelope, RunRecord)> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mission = query_mission(&tx, mission_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("mission {mission_id}")))?;
+        if mission.state.is_terminal() {
+            return Err(StoreError::Conflict(
+                "mission_not_accepting_messages".to_owned(),
+            ));
+        }
+        let envelope = insert_event(
+            &tx,
+            &EventInput {
+                event_id: EventId::new(),
+                kind: EventKind::MessageUser,
+                mission_id,
+                run_id: None,
+                node_id: None,
+                session_id: None,
+                attempt_no: None,
+                trace_id: None,
+                payload: json!({ "content": content }),
+            },
+        )?;
+        let run = RunRecord {
+            run_id: RunId::new(),
+            mission_id,
+            state: RunState::Created,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+        };
+        tx.execute(
+            "INSERT INTO runs (run_id, mission_id, state, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![run.run_id.to_string(), mission_id.to_string(), run.state.as_str(), now_ms],
+        )?;
+        tx.commit()?;
+        let mission = query_mission(&self.conn, mission_id)?.expect("mission after message");
+        let run = query_run(&self.conn, run.run_id)?.expect("queued run");
+        Ok((mission, envelope, run))
+    }
+
+    /// Atomically claim a queued Mission for planning. Active and terminal
+    /// Missions are rejected.
+    pub fn claim_mission_for_execution(
+        &mut self,
+        mission_id: MissionId,
+        now_ms: i64,
+    ) -> StoreResult<(MissionRecord, RunRecord)> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mission = query_mission(&tx, mission_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("mission {mission_id}")))?;
+        let run = match mission.state {
+            MissionState::Queued => {
+                let run = if let Some(mut run) = query_runs(&tx, mission_id)?
+                    .into_iter()
+                    .find(|run| run.state == RunState::Created)
+                {
+                    run.state = RunState::Planning;
+                    run.updated_at_ms = now_ms;
+                    tx.execute(
+                        "UPDATE runs SET state = 'planning', updated_at_ms = ?1 WHERE run_id = ?2",
+                        params![now_ms, run.run_id.to_string()],
+                    )?;
+                    run
+                } else {
+                    let run = RunRecord {
+                        run_id: RunId::new(),
+                        mission_id,
+                        state: RunState::Planning,
+                        created_at_ms: now_ms,
+                        updated_at_ms: now_ms,
+                    };
+                    tx.execute(
+                        "INSERT INTO runs (run_id, mission_id, state, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?4)",
+                        params![run.run_id.to_string(), mission_id.to_string(), run.state.as_str(), now_ms],
+                    )?;
+                    run
+                };
+                tx.execute(
+                    "UPDATE missions SET state = 'planning', updated_at_ms = ?1 WHERE mission_id = ?2",
+                    params![now_ms, mission_id.to_string()],
+                )?;
+                run
+            }
+            MissionState::Planning | MissionState::Running | MissionState::Paused => {
+                return Err(StoreError::Conflict("mission_already_active".to_owned()));
+            }
+            MissionState::Done | MissionState::Failed | MissionState::Cancelled => {
+                return Err(StoreError::Conflict("mission is terminal".to_owned()));
+            }
+        };
+        tx.commit()?;
+        let mission = query_mission(&self.conn, mission_id)?.expect("claimed mission");
+        let run = query_run(&self.conn, run.run_id)?.expect("claimed run");
+        Ok((mission, run))
+    }
+
+    /// Install a Plan, charge planner usage, and emit `mission.started` in one
+    /// transaction. No Node is leased by this method.
+    pub fn install_mission_plan(
+        &mut self,
+        mission_id: MissionId,
+        run_id: RunId,
+        input: &MissionPlanInput,
+        now_ms: i64,
+    ) -> StoreResult<(MissionRecord, RunRecord, Vec<EventEnvelope>)> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mission = query_mission(&tx, mission_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("mission {mission_id}")))?;
+        if !matches!(
+            mission.state,
+            MissionState::Planning | MissionState::Running
+        ) {
+            return Err(StoreError::Conflict(format!(
+                "mission {mission_id} is {}",
+                mission.state.as_str()
+            )));
+        }
+        let run =
+            query_run(&tx, run_id)?.ok_or_else(|| StoreError::NotFound(format!("run {run_id}")))?;
+        if run.mission_id != mission_id || run.state.is_terminal() {
+            return Err(StoreError::Conflict(
+                "run does not belong to this mission".to_owned(),
+            ));
+        }
+        let existing_plan = plan_event_exists(&tx, mission_id, run_id)?;
+        if existing_plan {
+            return Err(StoreError::Conflict("plan already installed".to_owned()));
+        }
+
+        for node in &input.nodes {
+            tx.execute(
+                "INSERT INTO nodes (node_id, mission_id, run_id, state, attempt_no, retry_budget, lease_token, lease_owner, lease_expires_at_ms, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, 'pending', 1, ?4, NULL, NULL, NULL, ?5, ?5)",
+                params![node.node_id.to_string(), mission_id.to_string(), run_id.to_string(), node.retry_budget, now_ms],
+            )?;
+        }
+
+        ensure_mission_budget(&tx, mission_id, BudgetDimension::Requests, now_ms)?;
+        ensure_mission_budget(&tx, mission_id, BudgetDimension::Tokens, now_ms)?;
+        deduct_budget_on(
+            &tx,
+            "mission",
+            &mission_id.to_string(),
+            BudgetDimension::Requests,
+            to_sql_integer(input.usage.requests)?,
+            now_ms,
+        )?;
+        deduct_budget_on(
+            &tx,
+            "mission",
+            &mission_id.to_string(),
+            BudgetDimension::Tokens,
+            to_sql_integer(input.usage.total_tokens)?,
+            now_ms,
+        )?;
+
+        let mut envelopes = Vec::new();
+        if let Some(degradation) = &input.degradation {
+            envelopes.push(insert_event(
+                &tx,
+                &EventInput {
+                    event_id: EventId::new(),
+                    kind: EventKind::PlanDegraded,
+                    mission_id,
+                    run_id: Some(run_id),
+                    node_id: None,
+                    session_id: None,
+                    attempt_no: None,
+                    trace_id: None,
+                    payload: json!({
+                        "reason": degradation.reason,
+                        "fallback": degradation.fallback,
+                    }),
+                },
+            )?);
+        }
+        let nodes = input
+            .nodes
+            .iter()
+            .map(|node| {
+                json!({
+                    "node_id": node.node_id.to_string(),
+                    "deps": node.deps.iter().map(|dep| dep.to_string()).collect::<Vec<_>>(),
+                })
+            })
+            .collect::<Vec<_>>();
+        let plan_kind = if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE mission_id = ?1 AND kind IN ('plan.created','plan.revised'))",
+            params![mission_id.to_string()],
+            |row| row.get::<_, i64>(0),
+        )? != 0 {
+            EventKind::PlanRevised
+        } else {
+            EventKind::PlanCreated
+        };
+        envelopes.push(insert_event(
+            &tx,
+            &EventInput {
+                event_id: EventId::new(),
+                kind: plan_kind,
+                mission_id,
+                run_id: Some(run_id),
+                node_id: None,
+                session_id: None,
+                attempt_no: None,
+                trace_id: None,
+                payload: json!({
+                    "plan_id": input.plan_id,
+                    "nodes": nodes,
+                    "steps": input.steps,
+                    "usage": input.usage,
+                }),
+            },
+        )?);
+        let started = mission_event_for(
+            mission_id,
+            Some(run_id),
+            EventKind::MissionStarted,
+            json!({}),
+        );
+        if !event_exists(&tx, mission_id, EventKind::MissionStarted)? {
+            envelopes.push(insert_event(&tx, &started)?);
+        }
+        tx.execute(
+            "UPDATE missions SET state = 'running', updated_at_ms = ?1 WHERE mission_id = ?2",
+            params![now_ms, mission_id.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE runs SET state = 'running', updated_at_ms = ?1 WHERE run_id = ?2",
+            params![now_ms, run_id.to_string()],
+        )?;
+        tx.commit()?;
+        let mission = query_mission(&self.conn, mission_id)?.expect("mission after plan");
+        let run = query_run(&self.conn, run_id)?.expect("run after plan");
+        Ok((mission, run, envelopes))
+    }
+
+    pub fn settle_run_and_emit(
+        &mut self,
+        mission_id: MissionId,
+        run_id: RunId,
+        succeeded: bool,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> StoreResult<RunSettlement> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mission = query_mission(&tx, mission_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("mission {mission_id}")))?;
+        if mission.state.is_terminal() {
+            return Err(StoreError::Conflict("mission is terminal".to_owned()));
+        }
+        let run =
+            query_run(&tx, run_id)?.ok_or_else(|| StoreError::NotFound(format!("run {run_id}")))?;
+        if run.mission_id != mission_id || run.state.is_terminal() {
+            return Err(StoreError::Conflict("run is terminal".to_owned()));
+        }
+        let nodes = query_nodes_by_mission(&tx, mission_id)?;
+        let run_nodes = nodes
+            .iter()
+            .filter(|node| node.run_id == run_id)
+            .collect::<Vec<_>>();
+        if run_nodes.is_empty() || run_nodes.iter().any(|node| !node.state.is_terminal()) {
+            return Err(StoreError::Conflict(
+                "run still has non-terminal nodes".to_owned(),
+            ));
+        }
+        let all_succeeded = run_nodes
+            .iter()
+            .all(|node| node.state == NodeState::Succeeded);
+        let run_state = if succeeded && all_succeeded {
+            RunState::Done
+        } else {
+            RunState::Failed
+        };
+        let next_run = query_runs(&tx, mission_id)?
+            .into_iter()
+            .filter(|candidate| candidate.state == RunState::Created)
+            .min_by_key(|candidate| candidate.created_at_ms);
+        let envelope = if let Some(next_run) = &next_run {
+            tx.execute(
+                "UPDATE runs SET state = ?1, updated_at_ms = ?2 WHERE run_id = ?3",
+                params![run_state.as_str(), now_ms, run_id.to_string()],
+            )?;
+            tx.execute(
+                "UPDATE runs SET state = 'planning', updated_at_ms = ?1 WHERE run_id = ?2",
+                params![now_ms, next_run.run_id.to_string()],
+            )?;
+            tx.execute(
+                "UPDATE missions SET state = 'planning', updated_at_ms = ?1 WHERE mission_id = ?2",
+                params![now_ms, mission_id.to_string()],
+            )?;
+            None
+        } else {
+            let mission_state = if run_state == RunState::Done {
+                MissionState::Done
+            } else {
+                MissionState::Failed
+            };
+            let kind = if mission_state == MissionState::Done {
+                EventKind::MissionDone
+            } else {
+                EventKind::MissionFailed
+            };
+            let payload = match reason {
+                Some(reason) => json!({ "reason": reason }),
+                None => json!({}),
+            };
+            let envelope = insert_event(
+                &tx,
+                &mission_event_for(mission_id, Some(run_id), kind, payload),
+            )?;
+            tx.execute(
+                "UPDATE missions SET state = ?1, updated_at_ms = ?2 WHERE mission_id = ?3",
+                params![mission_state.as_str(), now_ms, mission_id.to_string()],
+            )?;
+            tx.execute(
+                "UPDATE runs SET state = ?1, updated_at_ms = ?2 WHERE run_id = ?3",
+                params![run_state.as_str(), now_ms, run_id.to_string()],
+            )?;
+            Some(envelope)
+        };
+        tx.commit()?;
+        let mission = query_mission(&self.conn, mission_id)?.expect("settled mission");
+        let run = query_run(&self.conn, run_id)?.expect("settled run");
+        let next_run = next_run
+            .map(|run_id| query_run(&self.conn, run_id.run_id))
+            .transpose()?
+            .flatten();
+        Ok(RunSettlement {
+            mission,
+            run,
+            next_run,
+            envelope,
+        })
+    }
+
+    /// Resume a Mission whose Plan was already committed before a restart.
+    pub fn resume_planned_mission(
+        &mut self,
+        mission_id: MissionId,
+        run_id: RunId,
+        now_ms: i64,
+    ) -> StoreResult<(MissionRecord, RunRecord, Vec<EventEnvelope>)> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mission = query_mission(&tx, mission_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("mission {mission_id}")))?;
+        if !matches!(
+            mission.state,
+            MissionState::Planning | MissionState::Running | MissionState::Paused
+        ) {
+            return Err(StoreError::Conflict("mission is not resumable".to_owned()));
+        }
+        let run =
+            query_run(&tx, run_id)?.ok_or_else(|| StoreError::NotFound(format!("run {run_id}")))?;
+        if run.mission_id != mission_id || run.state.is_terminal() {
+            return Err(StoreError::Conflict("run is not resumable".to_owned()));
+        }
+        if !plan_event_exists(&tx, mission_id, run_id)? {
+            return Err(StoreError::Conflict("plan is not installed".to_owned()));
+        }
+        let mut envelopes = Vec::new();
+        let started = mission_event_for(
+            mission_id,
+            Some(run_id),
+            EventKind::MissionStarted,
+            json!({}),
+        );
+        if !event_exists(&tx, mission_id, EventKind::MissionStarted)? {
+            envelopes.push(insert_event(&tx, &started)?);
+        }
+        if mission.state == MissionState::Planning {
+            tx.execute(
+                "UPDATE missions SET state = 'running', updated_at_ms = ?1 WHERE mission_id = ?2",
+                params![now_ms, mission_id.to_string()],
+            )?;
+        }
+        if run.state == RunState::Planning {
+            tx.execute(
+                "UPDATE runs SET state = 'running', updated_at_ms = ?1 WHERE run_id = ?2",
+                params![now_ms, run_id.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        let mission = query_mission(&self.conn, mission_id)?.expect("resumed mission");
+        let run = query_run(&self.conn, run_id)?.expect("resumed run");
+        Ok((mission, run, envelopes))
+    }
+
+    /// Settle a Mission and its active Run after all Nodes reached terminal
+    /// states. State and notification commit together.
+    pub fn finish_mission_and_emit(
+        &mut self,
+        mission_id: MissionId,
+        run_id: RunId,
+        succeeded: bool,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> StoreResult<(MissionRecord, RunRecord, EventEnvelope)> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mission = query_mission(&tx, mission_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("mission {mission_id}")))?;
+        if mission.state.is_terminal() {
+            return Err(StoreError::Conflict("mission is terminal".to_owned()));
+        }
+        let run =
+            query_run(&tx, run_id)?.ok_or_else(|| StoreError::NotFound(format!("run {run_id}")))?;
+        if run.mission_id != mission_id || run.state.is_terminal() {
+            return Err(StoreError::Conflict("run is terminal".to_owned()));
+        }
+        let nodes = query_nodes_by_mission(&tx, mission_id)?;
+        let run_nodes = nodes
+            .iter()
+            .filter(|node| node.run_id == run_id)
+            .collect::<Vec<_>>();
+        if run_nodes.is_empty() || run_nodes.iter().any(|node| !node.state.is_terminal()) {
+            return Err(StoreError::Conflict(
+                "run still has non-terminal nodes".to_owned(),
+            ));
+        }
+        let all_succeeded = run_nodes
+            .iter()
+            .all(|node| node.state == NodeState::Succeeded);
+        let mission_state = if succeeded && all_succeeded {
+            MissionState::Done
+        } else {
+            MissionState::Failed
+        };
+        let run_state = if mission_state == MissionState::Done {
+            RunState::Done
+        } else {
+            RunState::Failed
+        };
+        let kind = if mission_state == MissionState::Done {
+            EventKind::MissionDone
+        } else {
+            EventKind::MissionFailed
+        };
+        let payload = match reason {
+            Some(reason) => json!({ "reason": reason }),
+            None => json!({}),
+        };
+        let envelope = insert_event(
+            &tx,
+            &mission_event_for(mission_id, Some(run_id), kind, payload),
+        )?;
+        tx.execute(
+            "UPDATE missions SET state = ?1, updated_at_ms = ?2 WHERE mission_id = ?3",
+            params![mission_state.as_str(), now_ms, mission_id.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE runs SET state = ?1, updated_at_ms = ?2 WHERE run_id = ?3",
+            params![run_state.as_str(), now_ms, run_id.to_string()],
+        )?;
+        tx.commit()?;
+        let mission = query_mission(&self.conn, mission_id)?.expect("finished mission");
+        let run = query_run(&self.conn, run_id)?.expect("finished run");
+        Ok((mission, run, envelope))
+    }
+
+    /// Fail closed without leaving runnable Nodes below a terminal Mission.
+    pub fn fail_mission_and_emit(
+        &mut self,
+        mission_id: MissionId,
+        reason: &str,
+        now_ms: i64,
+    ) -> StoreResult<(MissionRecord, Vec<EventEnvelope>)> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mission = query_mission(&tx, mission_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("mission {mission_id}")))?;
+        if mission.state.is_terminal() {
+            return Err(StoreError::Conflict("mission is terminal".to_owned()));
+        }
+        tx.execute(
+            "UPDATE runs SET state = 'failed', updated_at_ms = ?1 WHERE mission_id = ?2 AND state NOT IN ('done','failed','cancelled')",
+            params![now_ms, mission_id.to_string()],
+        )?;
+        let mut envelopes = Vec::new();
+        for node in query_nodes_by_mission(&tx, mission_id)? {
+            if node.state.is_terminal() || !node.state.can_transition_to(NodeState::Cancelled) {
+                continue;
+            }
+            tx.execute(
+                "UPDATE nodes SET state = 'cancelled', lease_token = NULL, lease_owner = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?1 WHERE node_id = ?2",
+                params![now_ms, node.node_id.to_string()],
+            )?;
+            envelopes.push(insert_event(
+                &tx,
+                &EventInput {
+                    event_id: EventId::new(),
+                    kind: EventKind::NodeCancelled,
+                    mission_id,
+                    run_id: Some(node.run_id),
+                    node_id: Some(node.node_id),
+                    session_id: None,
+                    attempt_no: Some(node.attempt_no),
+                    trace_id: None,
+                    payload: json!({ "reason": "mission_failed" }),
+                },
+            )?);
+        }
+        tx.execute(
+            "UPDATE approvals SET state = 'cancelled', decided_at_ms = ?1 WHERE mission_id = ?2 AND state = 'pending'",
+            params![now_ms, mission_id.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE missions SET state = 'failed', updated_at_ms = ?1 WHERE mission_id = ?2",
+            params![now_ms, mission_id.to_string()],
+        )?;
+        envelopes.push(insert_event(
+            &tx,
+            &mission_event_for(
+                mission_id,
+                None,
+                EventKind::MissionFailed,
+                json!({ "reason": reason }),
+            ),
+        )?);
+        tx.commit()?;
+        let mission = query_mission(&self.conn, mission_id)?.expect("failed mission");
+        Ok((mission, envelopes))
+    }
+
+    pub fn list_nonterminal_missions(&self) -> StoreResult<Vec<MissionRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT mission_id, state, title, goal, created_at_ms, updated_at_ms FROM missions WHERE state IN ('queued','planning','running','paused') AND mission_id != ?1 ORDER BY created_at_ms ASC",
+        )?;
+        let rows = stmt.query_map(params![SYSTEM_SCOPE_MISSION_ID.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (mission_id, state, title, goal, created_at_ms, updated_at_ms) = row?;
+            out.push(MissionRecord {
+                mission_id: MissionId::parse(&mission_id)?,
+                state: MissionState::parse(&state)?,
+                title,
+                goal,
+                created_at_ms,
+                updated_at_ms,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn latest_started_attempt(&self, node_id: NodeId) -> StoreResult<Option<u32>> {
+        let events = self.read_all_events()?;
+        Ok(events
+            .into_iter()
+            .filter(|event| event.kind == EventKind::NodeStarted && event.node_id == Some(node_id))
+            .filter_map(|event| event.attempt_no.map(|attempt| attempt.get()))
+            .max())
     }
 
     pub fn add_node(
@@ -1911,9 +2490,9 @@ impl Store {
                 "agent message mission does not match its turn node".to_owned(),
             ));
         }
-        let message_id = Uuid::new_v4().to_string();
+        let message_id = format!("am_{}_{}", turn.turn_id, input.ordinal);
         tx.execute(
-            "INSERT INTO agent_messages (message_id, mission_id, node_id, session_id, turn_id, turn_index, ordinal, kind, role, content, arguments, tool_call_id, tool_name, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            "INSERT INTO agent_messages (message_id, mission_id, node_id, session_id, turn_id, turn_index, ordinal, kind, role, content, arguments, tool_call_id, tool_name, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) ON CONFLICT(turn_id, ordinal) DO NOTHING",
             params![
                 message_id,
                 input.mission_id.to_string(),
@@ -1931,7 +2510,15 @@ impl Store {
                 input.now_ms,
             ],
         )?;
-        let message_seq = tx.last_insert_rowid();
+        let existing: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT message_seq, message_id FROM agent_messages WHERE turn_id = ?1 AND ordinal = ?2",
+                params![turn.turn_id.to_string(), input.ordinal],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (message_seq, message_id) = existing
+            .ok_or_else(|| StoreError::Conflict("agent message insert failed".to_owned()))?;
         tx.commit()?;
         Ok(AgentMessageRecord {
             message_seq,
@@ -4288,6 +4875,56 @@ fn deduct_budget_on(
     }
 }
 
+fn ensure_mission_budget(
+    conn: &Connection,
+    mission_id: MissionId,
+    dimension: BudgetDimension,
+    now_ms: i64,
+) -> StoreResult<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO budgets (scope_kind, scope_id, dimension, currency, hard_limit, soft_limit, consumed, updated_at_ms) VALUES ('mission', ?1, ?2, NULL, NULL, NULL, 0, ?3)",
+        params![mission_id.to_string(), dimension.as_str(), now_ms],
+    )?;
+    Ok(())
+}
+
+fn plan_event_exists(conn: &Connection, mission_id: MissionId, run_id: RunId) -> StoreResult<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM events WHERE mission_id = ?1 AND kind IN ('plan.created','plan.revised') AND json_extract(envelope_json, '$.run_id') = ?2",
+        params![mission_id.to_string(), run_id.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+fn event_exists(conn: &Connection, mission_id: MissionId, kind: EventKind) -> StoreResult<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM events WHERE mission_id = ?1 AND kind = ?2",
+        params![mission_id.to_string(), kind.as_str()],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+fn mission_event_for(
+    mission_id: MissionId,
+    run_id: Option<RunId>,
+    kind: EventKind,
+    payload: serde_json::Value,
+) -> EventInput {
+    EventInput {
+        event_id: EventId::new(),
+        kind,
+        mission_id,
+        run_id,
+        node_id: None,
+        session_id: None,
+        attempt_no: None,
+        trace_id: None,
+        payload,
+    }
+}
+
 fn tool_event_fields(event: &EventInput) -> StoreResult<(String, String, u32, String)> {
     let tool_call_id = tool_call_id_from(event)?;
     let tool_name = event
@@ -4567,7 +5204,8 @@ mod tests {
     use crate::error::StoreError;
     use crate::records::{
         can_retry, AgentMessageKind, AgentMessageRole, AgentSessionState, ApprovalDecision,
-        ApprovalInput, BudgetDimension, BudgetLimits, LeaseGuard, MissionRecord, NewAgentMessage,
+        ApprovalInput, BudgetDimension, BudgetLimits, LeaseGuard, MissionDegradationInput,
+        MissionPlanInput, MissionPlanNode, MissionRecord, MissionUsageInput, NewAgentMessage,
         NewAgentSession, NewTurnUsage, NodeRecord, RunRecord, SnapshotInput, TurnState,
         UsageSource,
     };
@@ -7217,6 +7855,312 @@ mod tests {
             .find(|event| event.kind == EventKind::RoutineError)
             .expect("routine error");
         assert_eq!(error.mission_id, system_id);
+    }
+
+    fn mission_plan_input(node_id: NodeId, usage: MissionUsageInput) -> MissionPlanInput {
+        MissionPlanInput {
+            plan_id: "plan-1".to_owned(),
+            nodes: vec![MissionPlanNode {
+                node_id,
+                deps: Vec::new(),
+                retry_budget: 3,
+            }],
+            steps: serde_json::json!([{
+                "node_id": node_id.to_string(),
+                "title": "step",
+                "agent": "scout",
+                "model": "mock-model",
+                "objective": "inspect",
+                "depends_on": [],
+                "retry_budget": 3,
+                "workspace_root": null,
+            }]),
+            usage,
+            degradation: Some(MissionDegradationInput {
+                reason: "invalid_json".to_owned(),
+                fallback: "linear4".to_owned(),
+            }),
+        }
+    }
+
+    #[test]
+    fn mission_claim_plan_usage_and_started_are_atomic() {
+        let mut store = Store::open_in_memory().expect("store");
+        let mission = store.create_mission("m", "goal", 1).expect("mission");
+        let (claimed, run) = store
+            .claim_mission_for_execution(mission.mission_id, 2)
+            .expect("claim");
+        assert_eq!(claimed.state, MissionState::Planning);
+        assert_eq!(run.state, hive_types::RunState::Planning);
+        assert!(matches!(
+            store.claim_mission_for_execution(mission.mission_id, 2),
+            Err(StoreError::Conflict(message)) if message == "mission_already_active"
+        ));
+        let node_id = NodeId::new();
+        let (running, running_run, envelopes) = store
+            .install_mission_plan(
+                mission.mission_id,
+                run.run_id,
+                &mission_plan_input(
+                    node_id,
+                    MissionUsageInput {
+                        prompt_tokens: 4,
+                        completion_tokens: 6,
+                        total_tokens: 10,
+                        requests: 1,
+                    },
+                ),
+                3,
+            )
+            .expect("install");
+        assert_eq!(running.state, MissionState::Running);
+        assert_eq!(running_run.state, hive_types::RunState::Running);
+        assert_eq!(
+            envelopes.iter().map(|event| event.kind).collect::<Vec<_>>(),
+            vec![
+                EventKind::PlanDegraded,
+                EventKind::PlanCreated,
+                EventKind::MissionStarted,
+            ]
+        );
+        assert_eq!(
+            store
+                .get_budget(
+                    "mission",
+                    &mission.mission_id.to_string(),
+                    BudgetDimension::Tokens
+                )
+                .expect("budget")
+                .expect("row")
+                .consumed,
+            10
+        );
+        assert!(matches!(
+            store.claim_mission_for_execution(mission.mission_id, 4),
+            Err(StoreError::Conflict(message)) if message == "mission_already_active"
+        ));
+    }
+
+    #[test]
+    fn user_message_queues_a_new_run_and_claim_reuses_it() {
+        let mut store = Store::open_in_memory().expect("store");
+        let mission = store.create_mission("m", "goal", 1).expect("mission");
+        let (unchanged, envelope, queued) = store
+            .append_user_message_and_queue_run(mission.mission_id, "follow up", 2)
+            .expect("queue follow-up");
+        assert_eq!(unchanged.state, MissionState::Queued);
+        assert_eq!(envelope.kind, EventKind::MessageUser);
+        assert_eq!(queued.state, hive_types::RunState::Created);
+
+        let (claimed, run) = store
+            .claim_mission_for_execution(mission.mission_id, 3)
+            .expect("claim queued run");
+        assert_eq!(claimed.state, MissionState::Planning);
+        assert_eq!(run.run_id, queued.run_id);
+        assert_eq!(run.state, hive_types::RunState::Planning);
+        assert_eq!(
+            store
+                .get_mission_aggregate(mission.mission_id)
+                .expect("aggregate")
+                .expect("mission")
+                .runs
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn settling_a_run_activates_the_queued_follow_up_without_closing_mission() {
+        let mut store = Store::open_in_memory().expect("store");
+        let mission = store.create_mission("m", "goal", 1).expect("mission");
+        let (_, run) = store
+            .claim_mission_for_execution(mission.mission_id, 2)
+            .expect("claim");
+        let node_id = NodeId::new();
+        store
+            .install_mission_plan(
+                mission.mission_id,
+                run.run_id,
+                &mission_plan_input(
+                    node_id,
+                    MissionUsageInput {
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                        total_tokens: 0,
+                        requests: 1,
+                    },
+                ),
+                3,
+            )
+            .expect("install first plan");
+        let (_, _, queued) = store
+            .append_user_message_and_queue_run(mission.mission_id, "follow up", 4)
+            .expect("queue follow-up");
+        store
+            .transition_node_and_emit(
+                node_id,
+                NodeState::Cancelled,
+                &EventInput {
+                    event_id: EventId::new(),
+                    kind: EventKind::NodeCancelled,
+                    mission_id: mission.mission_id,
+                    run_id: Some(run.run_id),
+                    node_id: Some(node_id),
+                    session_id: None,
+                    attempt_no: Some(AttemptNo::FIRST),
+                    trace_id: None,
+                    payload: serde_json::json!({ "reason": "test" }),
+                },
+                5,
+            )
+            .expect("cancel node");
+
+        let settlement = store
+            .settle_run_and_emit(mission.mission_id, run.run_id, false, Some("test"), 6)
+            .expect("settle with follow-up");
+        assert_eq!(settlement.mission.state, MissionState::Planning);
+        assert_eq!(settlement.run.state, hive_types::RunState::Failed);
+        assert_eq!(settlement.next_run.expect("next run").run_id, queued.run_id);
+        assert!(settlement.envelope.is_none());
+
+        let next_node = NodeId::new();
+        let (running, _, envelopes) = store
+            .install_mission_plan(
+                mission.mission_id,
+                queued.run_id,
+                &mission_plan_input(
+                    next_node,
+                    MissionUsageInput {
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                        total_tokens: 0,
+                        requests: 1,
+                    },
+                ),
+                7,
+            )
+            .expect("install revised plan");
+        assert_eq!(running.state, MissionState::Running);
+        assert!(envelopes
+            .iter()
+            .any(|event| event.kind == EventKind::PlanRevised));
+        assert!(!envelopes
+            .iter()
+            .any(|event| event.kind == EventKind::MissionStarted));
+    }
+
+    #[test]
+    fn planner_budget_overrun_rolls_back_nodes_plan_and_started() {
+        let mut store = Store::open_in_memory().expect("store");
+        let mission = store.create_mission("m", "goal", 1).expect("mission");
+        let (_, run) = store
+            .claim_mission_for_execution(mission.mission_id, 2)
+            .expect("claim");
+        store
+            .set_budget(
+                "mission",
+                &mission.mission_id.to_string(),
+                BudgetDimension::Tokens,
+                None,
+                BudgetLimits {
+                    hard_limit: Some(5),
+                    soft_limit: None,
+                },
+                2,
+            )
+            .expect("limit");
+        let node_id = NodeId::new();
+        let error = store.install_mission_plan(
+            mission.mission_id,
+            run.run_id,
+            &mission_plan_input(
+                node_id,
+                MissionUsageInput {
+                    prompt_tokens: 4,
+                    completion_tokens: 6,
+                    total_tokens: 10,
+                    requests: 1,
+                },
+            ),
+            3,
+        );
+        assert!(matches!(
+            error,
+            Err(StoreError::BudgetExceeded { dimension }) if dimension == "tokens"
+        ));
+        assert!(store.get_node(node_id).expect("node").is_none());
+        assert_eq!(
+            store
+                .get_mission(mission.mission_id)
+                .expect("mission")
+                .expect("row")
+                .state,
+            MissionState::Planning
+        );
+        assert!(store
+            .read_all_events()
+            .expect("events")
+            .iter()
+            .all(|event| event.kind != EventKind::PlanCreated
+                && event.kind != EventKind::MissionStarted));
+        assert_eq!(
+            store
+                .get_budget(
+                    "mission",
+                    &mission.mission_id.to_string(),
+                    BudgetDimension::Tokens
+                )
+                .expect("budget")
+                .expect("row")
+                .consumed,
+            0
+        );
+    }
+
+    #[test]
+    fn agent_message_replay_is_idempotent_and_keeps_stable_identity() {
+        let (mut store, mission, run, node) = setup();
+        let session = store
+            .create_agent_session(&NewAgentSession {
+                mission_id: mission.mission_id,
+                run_id: Some(run.run_id),
+                node_id: node.node_id,
+                role: "scout",
+                model: "mock-model",
+                system_prompt: "",
+                now_ms: 1,
+            })
+            .expect("session");
+        let turn = store
+            .start_turn(
+                session.session_id,
+                node.node_id,
+                AttemptNo::FIRST,
+                1,
+                "mock-model",
+                2,
+            )
+            .expect("turn");
+        let input = NewAgentMessage {
+            mission_id: mission.mission_id,
+            turn_id: turn.turn_id,
+            ordinal: 0,
+            kind: AgentMessageKind::Text,
+            role: AgentMessageRole::Assistant,
+            content: Some("same turn"),
+            arguments: None,
+            tool_call_id: None,
+            tool_name: None,
+            now_ms: 3,
+        };
+        let first = store.insert_agent_message(&input).expect("first");
+        let replay = store.insert_agent_message(&input).expect("replay");
+        assert_eq!(first.message_id, replay.message_id);
+        assert_eq!(first.message_seq, replay.message_seq);
+        let transcript = store
+            .read_transcript(mission.mission_id, 0, 10)
+            .expect("transcript");
+        assert_eq!(transcript.turns[0].messages.len(), 1);
     }
 
     #[test]

@@ -3,6 +3,7 @@ use hive_types::{
     HandoffDecision, HandoffId, LeaseToken, MissionId, MissionState, NodeId, NodeState, RoutineId,
     RunId, RunState, ToolCallId, TurnId,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -22,6 +23,44 @@ pub struct RunRecord {
     pub state: RunState,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MissionPlanNode {
+    pub node_id: NodeId,
+    pub deps: Vec<NodeId>,
+    pub retry_budget: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MissionUsageInput {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    pub requests: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MissionDegradationInput {
+    pub reason: String,
+    pub fallback: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct MissionPlanInput {
+    pub plan_id: String,
+    pub nodes: Vec<MissionPlanNode>,
+    pub steps: Value,
+    pub usage: MissionUsageInput,
+    pub degradation: Option<MissionDegradationInput>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunSettlement {
+    pub mission: MissionRecord,
+    pub run: RunRecord,
+    pub next_run: Option<RunRecord>,
+    pub envelope: Option<EventEnvelope>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

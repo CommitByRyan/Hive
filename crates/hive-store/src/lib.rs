@@ -23,9 +23,10 @@ pub use records::{
     can_retry, classify_recovery, AgentMessageKind, AgentMessageRecord, AgentMessageRole,
     AgentSessionRecord, AgentSessionState, ApprovalDecision, ApprovalInput, ApprovalRecord,
     ArtifactRecord, BudgetDimension, BudgetLimits, BudgetRecord, BudgetSummary, HandoffRecord,
-    LeaseGuard, MissionAggregate, MissionListRecord, MissionRecord, MissionSnapshotRecord,
-    NewAgentMessage, NewAgentSession, NewTurnUsage, NodeRecord, RecoveryDecision,
-    RoutineFireRecord, RoutineFireState, RoutineRecord, RunRecord, SideEffectState, SnapshotInput,
+    LeaseGuard, MissionAggregate, MissionDegradationInput, MissionListRecord, MissionPlanInput,
+    MissionPlanNode, MissionRecord, MissionSnapshotRecord, MissionUsageInput, NewAgentMessage,
+    NewAgentSession, NewTurnUsage, NodeRecord, RecoveryDecision, RoutineFireRecord,
+    RoutineFireState, RoutineRecord, RunRecord, RunSettlement, SideEffectState, SnapshotInput,
     SnapshotRecord, StateSnapshotRecord, ToolAuditRecord, TranscriptMessage, TranscriptPage,
     TranscriptTurn, TurnRecord, TurnState, TurnUsageRecord, UsageSource, UserTranscriptMessage,
 };
