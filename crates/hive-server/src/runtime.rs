@@ -197,11 +197,10 @@ fn execute_run(
     let plan_event = events
         .iter()
         .rev()
-        .filter(|event| {
+        .find(|event| {
             event.run_id == Some(run_id)
                 && matches!(event.kind, EventKind::PlanCreated | EventKind::PlanRevised)
-        })
-        .next();
+        });
     let plan = if let Some(event) = plan_event {
         match plan_from_payload(mission_id, run_id, &event.payload) {
             Ok(plan) => Some(plan),
@@ -349,7 +348,7 @@ fn execute_run(
         ThreadedExecutor::run_with_control(db_path, &plan, max_parallel, &cancel, &paused, factory)
             .map_err(|error| ApiError::internal(format!("executor failed: {error}")))?;
 
-    let mut store = Store::open(&db_path).map_err(ApiError::store)?;
+    let mut store = Store::open(db_path).map_err(ApiError::store)?;
     let mission = store
         .get_mission(mission_id)
         .map_err(ApiError::store)?

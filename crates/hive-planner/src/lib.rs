@@ -610,9 +610,9 @@ mod tests {
                 })
             })
             .collect::<Vec<_>>();
-        let gateway = gateway(vec![completion(&json!({"steps": six}).to_string())]);
+        let six_gateway = gateway(vec![completion(&json!({"steps": six}).to_string())]);
         let outcome = plan_goal(
-            &gateway,
+            &six_gateway,
             MissionId::new(),
             RunId::new(),
             &input(),
@@ -634,9 +634,9 @@ mod tests {
                 })
             })
             .collect::<Vec<_>>();
-        let gateway = gateway(vec![completion(&json!({"steps": five}).to_string())]);
+        let five_gateway = gateway(vec![completion(&json!({"steps": five}).to_string())]);
         let outcome = plan_goal(
-            &gateway,
+            &five_gateway,
             MissionId::new(),
             RunId::new(),
             &input(),
@@ -655,7 +655,7 @@ mod tests {
             r#"{"steps":[{"title":"research","agent":"scout","instruction":"look","depends_on":[]}]}"#,
         )]);
         let outcome = plan_goal(&gateway, mission_id, run_id, &input(), &policy()).expect("plan");
-        let payload = serde_json::to_value(&serde_json::json!({
+        let payload = serde_json::to_value(serde_json::json!({
             "plan_id": outcome.plan.plan_id,
             "nodes": [{"node_id": outcome.plan.nodes[0].node_id.to_string(), "deps": []}],
             "steps": outcome.steps,

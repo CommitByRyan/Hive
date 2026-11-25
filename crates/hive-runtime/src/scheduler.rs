@@ -294,7 +294,7 @@ impl<S: StoreLike> Scheduler<S> {
             clock: Box::new(SystemClock),
         };
 
-        for node_id in topology.order().iter().copied().collect::<Vec<_>>() {
+        for node_id in topology.order().to_vec() {
             if scheduler.phases.get(&node_id) != Some(&Phase::Pending) {
                 continue;
             }
