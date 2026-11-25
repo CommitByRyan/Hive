@@ -288,6 +288,7 @@ ID 已存在不代表表已存在。需要当前状态、原子 CAS、重启查�
 | `handoffs` | H06 | 表（V4） |
 | `budgets` | H09 | 表（V5） |
 | `routines` | H09 | 表（V6） |
+| `agent_messages` | B01 | 表（V7） |
 
 | 迁移 | 阶段 | 内容 |
 |---|---|---|
@@ -297,6 +298,7 @@ ID 已存在不代表表已存在。需要当前状态、原子 CAS、重启查�
 | V4 | H06 | Handoff |
 | V5 | H09 | 预算分配与账本 |
 | V6 | H09 | Routine 与保留策略 |
+| V7 | B01 | agent_messages（transcript 回放） |
 
 ### V3 列契约（H04 冻结）
 
@@ -323,6 +325,16 @@ ID 已存在不代表表已存在。需要当前状态、原子 CAS、重启查�
 - Handoff 正文可以完整，但**不得**包含模型完整历史、完整工具日志、密钥、Cookie 或未脱敏个人信息；事件只带 `handoff_id`、摘要与 `schema_version`。
 - `artifact.saved` 不能冒充 Handoff；两者语义不同。
 - 同一 `(node_id, attempt_no)` 只能有一份 Handoff；重写必须新增 attempt 或显式版本化。
+
+### V7 表契约（B01 冻结）
+
+`agent_messages` 是只追加的 Agent transcript 存储：`message_seq` 自增主键，`message_id` 唯一，`mission_id`/`node_id`/`session_id`/`turn_id` 外键，`turn_index`、`ordinal`、`kind ∈ {text, tool_call}`、`role ∈ {assistant, tool}`、可空 `content`/`arguments`/`tool_call_id`/`tool_name` 与 `created_at_ms`；`UNIQUE(turn_id, ordinal)`。字段名、索引与约束以 `docs/ADR/0007-agent-messages-transcript-model-catalog.md` 为准。
+
+规则：
+
+- `agent_messages` 必须随 Mission 删除级联清理，并纳入 retention 归档/删除；不得成为无限期影子存储。
+- transcript HTTP 投影按 turn 分页，完整 assistant 回答保留全文；工具参数/结果在 HTTP 边界做密钥遮盖与有界截断。
+- `agent_messages` 不占用 `events.seq`；客户端增量游标仍以 events 的 `seq` 为准。
 
 迁移规则：
 

@@ -9,9 +9,21 @@
 
 **0.1.2 实时事件修复发布**
 
-目标：修复 0.1.1 控制台 SSE 不实时显示。`AppState` 改为引用计数生命周期，最后一个副本释放才停止事件桥/tick/retention；Web 控制台注册全部 34 个命名 SSE 事件，并用 `/api/health` 的 `retained_since_seq` 初始化游标。版本升至 `0.1.2`，SQLite schema 仍为 V6，0.1.1 → 0.1.2 无需迁移。提交 `cf9103b`、`933dc0d`、`e351bd7`、`7539078`；主仓 `scripts/verify.ps1` → `All checks passed`，354 passed / 1 ignored。发布包 `dist/hive-0.1.2-windows-x86_64.zip`，SHA256 `6c3ccc0f25a9f4e122d1c7e9b0fbe8ddaafa17f472ed08b4c0a362d81dddedad`。本版尚未 push。
+目标：修复 0.1.1 控制台 SSE 不实时显示。`AppState` 改为引用计数生命周期，最后一个副本释放才停止事件桥/tick/retention；Web 控制台注册全部 34 个命名 SSE 事件，并用 `/api/health` 的 `retained_since_seq` 初始化游标。版本升至 `0.1.2`，SQLite schema 仍为 V6，0.1.1 → 0.1.2 无需迁移。提交 `cf9103b`、`933dc0d`、`e351bd7`、`7539078`；主仓 `scripts/verify.ps1` → `All checks passed`，354 passed / 1 ignored。发布包 `dist/hive-0.1.2-windows-x86_64.zip`，SHA256 `6c3ccc0f25a9f4e122d1c7e9b0fbe8ddaafa17f472ed08b4c0a362d81dddedad`。本版已 push，`origin/main=38a7fa5`。
 
 状态：`done`
+
+## 桌面端子项目（Hive Desktop）
+
+看板：`docs/desktop/WHITEBOARD.md`；编排：`docs/desktop/ORCHESTRATION.md`；前端契约：`docs/desktop/FRONTEND_CONTRACT.md`。
+
+路线：Rust 后端 + Tauri 2 + React 19 + TypeScript；Thread / Plan / Review 三模式；领域数据走 Hive HTTP/SSE，Tauri 只提供原生能力。
+
+W0 已完成并合并：F00 前端契约（提交 `081642d`，384 行）+ B01 transcript/模型目录（worktree 提交 `2cdccc2`，cherry-pick `f42e9b3`）。main 收口提交 `839fa24`，`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored。V7 `agent_messages` 已加入迁移链；`GET /api/missions/{id}/transcript` 与 `GET /api/models` 已实现。
+
+下一步 W1：B02 实时流/控制面（`auto/deepseek-v4-pro` xhigh）可开工；B02 必须补 `agent_messages` 生产写入路径，不能只停留在读模型。F01 Tauri 壳暂缓：本机只有 GNU Rust 工具链，`cl.exe/link.exe` 缺失；npm 依赖安装与 MSVC Build Tools 都需用户/ H00 明确授权。F01 不允许在未授权时安装依赖或声称 Tauri 原生构建已验证。
+
+W0 对话（不归档）：F00 `01a210fe-7f5d-7a93-9a35-687ac9ac584d`；B01 `01a210fe-b417-78f3-89c8-3bcdf43e4509`；总编排副对话 `01a210fa-769d-7e70-b233-01f7a7e21336`。
 
 ## 阶段状态
 
@@ -45,6 +57,8 @@
 | H12 | 保留水位持久化与自动归档 | done, merged, verified（351/1） | H11、H09c |
 | H13 | worktree 回收的脏数据安全 | done, merged, verified（337/1） | H11、H06d-1 |
 | 0.1.2 | 实时事件与控制台回归修复 | done, verified（354/1） | 0.1.1 |
+| D00 | Desktop 前端契约 + transcript/模型目录 | done, merged, verified（362/1） | 0.1.2 |
+| D01 | Desktop 实时流 / 控制面 | next | D00 |
 
 ## 活跃工作
 
@@ -87,7 +101,7 @@ R08 审计结论：无 P0。P1-1/P1-2 已由 H09d 修复（启动恢复接线、
 
 仓库卫生：`1453238` 因 `core.autocrlf=true` 把全仓重写成 CRLF；`f5ef9b4` 已加 `.gitattributes`（`* text=auto eol=lf`）并规范化，当前相对 `18f8d80` 只剩 3 个文件 7 行差异。
 
-远端状态（2026-11-25）：`origin=https://github.com/CommitByRyan/Hive.git`；0.1.1 已由用户主对话推送，`origin/main` 为 `05182db`。0.1.2 的 `cf9103b..7539078` 目前只在本地，H00 未 push，等待用户明确授权。
+远端状态（2026-11-25）：`origin=https://github.com/CommitByRyan/Hive.git`；0.1.2 已推送，`origin/main=38a7fa5`。桌面 W0 收口后本地 `main` 为 `839fa24`，尚未 push；后续桌面提交继续等待用户明确授权。
 
 契约同步：`PROTOCOL.md` 已加入 ADR 0005 与 ADR 0006；`routine.*` 非触发事件使用系统作用域 `m_00000000-0000-4000-8000-000000000000`，合法但不是 `missions` 行。H09b 已按 ADR 0006 收口并合并：`SYSTEM_SCOPE_MISSION_ID` 为单一常量，`routine.triggered` 使用真实 Mission，`list_missions` 不含系统作用域。
 
