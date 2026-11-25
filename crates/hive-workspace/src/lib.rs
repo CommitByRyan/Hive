@@ -46,6 +46,28 @@ pub struct WorktreeStatus {
     pub dirty: bool,
 }
 
+/// Full `git status` summary for a worktree, parsed from
+/// `git status --porcelain=v1 --branch`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitStatusSummary {
+    pub branch: String,
+    pub ahead: usize,
+    pub behind: usize,
+    pub staged: Vec<String>,
+    pub unstaged: Vec<String>,
+    pub untracked: Vec<String>,
+}
+
+/// A unified diff between a worktree and a base revision, with line stats.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeDiff {
+    pub base: String,
+    pub path: Option<String>,
+    pub patch: String,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
 /// Whether an integration merge would apply cleanly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MergePreview {
@@ -100,6 +122,101 @@ impl WorktreeManager {
 
     pub fn base_dir(&self) -> &Path {
         &self.base_dir
+    }
+
+    /// Stable, API-facing identity for a managed worktree. Node-owned
+    /// worktrees use the node id; otherwise the directory name is used.
+    pub fn worktree_id(&self, handle: &WorktreeHandle) -> String {
+        match &handle.node_id {
+            Some(node_id) => node_id.prefixed(),
+            None => handle
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Find a managed worktree by its node identity. Returns `None` when the
+    /// node has no registered worktree under the base directory.
+    pub fn find(&self, node_id: NodeId) -> Result<Option<WorktreeHandle>, WorkspaceError> {
+        for handle in self.list()? {
+            if handle.node_id == Some(node_id) {
+                return Ok(Some(handle));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Resolve the revision a worktree diverged from: the merge-base between
+    /// its current HEAD and the project root's current HEAD.
+    pub fn base_revision(&self, handle: &WorktreeHandle) -> Result<String, WorkspaceError> {
+        let project_head = head_revision_at(&self.project_root)?;
+        let worktree_head = head_revision_at(&handle.path)?;
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&self.project_root)
+            .arg("merge-base")
+            .arg(&project_head)
+            .arg(&worktree_head)
+            .output()?;
+        if !output.status.success() {
+            return Err(WorkspaceError::Git {
+                message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            });
+        }
+        let base = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if is_hex_sha(&base) {
+            Ok(base)
+        } else {
+            Err(WorkspaceError::Git {
+                message: format!("merge-base returned invalid sha `{base}`"),
+            })
+        }
+    }
+
+    /// Full git status summary for a worktree.
+    pub fn status_summary(
+        &self,
+        handle: &WorktreeHandle,
+    ) -> Result<GitStatusSummary, WorkspaceError> {
+        self.ensure_safe_target(&handle.path)?;
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&handle.path)
+            .arg("status")
+            .arg("--porcelain=v1")
+            .arg("--branch")
+            .output()?;
+        if !output.status.success() {
+            return Err(WorkspaceError::Git {
+                message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            });
+        }
+        Ok(parse_status_summary(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    /// Unified diff of a worktree against `base`. When `path` is present it is
+    /// validated to stay within the worktree root before being passed to git.
+    pub fn diff(
+        &self,
+        handle: &WorktreeHandle,
+        base: &str,
+        path: Option<&Path>,
+    ) -> Result<WorktreeDiff, WorkspaceError> {
+        self.ensure_safe_target(&handle.path)?;
+        if let Some(path) = path {
+            self.ensure_subpath_within(handle, path)?;
+        }
+        let patch = git_diff_text(&handle.path, base, path)?;
+        let (additions, deletions) = git_numstat(&handle.path, base, path)?;
+        Ok(WorktreeDiff {
+            base: base.to_owned(),
+            path: path.map(|value| value.to_string_lossy().into_owned()),
+            patch,
+            additions,
+            deletions,
+        })
     }
 
     /// Create a worktree for `node` at `hive/<node-slug>` on top of
@@ -302,9 +419,24 @@ impl WorktreeManager {
             ));
         }
         let base = self.base_dir.canonicalize()?;
-        if !canonical_target(path).starts_with(&base) {
+        if !is_within(&base, &canonical_target(path)) {
             return Err(WorkspaceError::PathOutsideBaseDir {
                 path: path.display().to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn ensure_subpath_within(
+        &self,
+        handle: &WorktreeHandle,
+        subpath: &Path,
+    ) -> Result<(), WorkspaceError> {
+        let root = handle.path.canonicalize()?;
+        let target = canonical_target(&handle.path.join(subpath));
+        if !is_within(&root, &target) {
+            return Err(WorkspaceError::PathOutsideBaseDir {
+                path: subpath.display().to_string(),
             });
         }
         Ok(())
@@ -370,6 +502,153 @@ fn status_at(path: &Path) -> Result<WorktreeStatus, WorkspaceError> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let dirty = stdout.lines().any(|line| !line.trim().is_empty());
     Ok(WorktreeStatus { dirty })
+}
+
+/// Parse `git status --porcelain=v1 --branch` output into a summary.
+fn parse_status_summary(output: &str) -> GitStatusSummary {
+    let mut summary = GitStatusSummary::default();
+    for line in output.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("## ") {
+            let (branch, ahead, behind) = parse_branch_header(rest);
+            summary.branch = branch;
+            summary.ahead = ahead;
+            summary.behind = behind;
+            continue;
+        }
+        let bytes = line.as_bytes();
+        if bytes.len() < 4 {
+            continue;
+        }
+        let staged_status = bytes[0] as char;
+        let unstaged_status = bytes[1] as char;
+        let path = line[3..].trim().to_owned();
+        if staged_status == '?' && unstaged_status == '?' {
+            summary.untracked.push(path);
+        } else {
+            if staged_status != ' ' {
+                summary.staged.push(path.clone());
+            }
+            if unstaged_status != ' ' {
+                summary.unstaged.push(path);
+            }
+        }
+    }
+    summary
+}
+
+fn parse_branch_header(rest: &str) -> (String, usize, usize) {
+    let (branch_part, ahead, behind) = match rest.find('[') {
+        Some(open) => {
+            let inner = rest[open + 1..].trim_end_matches(']');
+            let mut ahead = 0_usize;
+            let mut behind = 0_usize;
+            for part in inner.split(',') {
+                let part = part.trim();
+                if let Some(value) = part.strip_prefix("ahead ") {
+                    ahead = value.trim().parse().unwrap_or(0);
+                } else if let Some(value) = part.strip_prefix("behind ") {
+                    behind = value.trim().parse().unwrap_or(0);
+                }
+            }
+            (rest[..open].trim().to_owned(), ahead, behind)
+        }
+        None => (rest.trim().to_owned(), 0, 0),
+    };
+    let branch = branch_part
+        .split_once("...")
+        .map(|(branch, _)| branch.trim().to_owned())
+        .unwrap_or(branch_part);
+    (branch, ahead, behind)
+}
+
+fn git_diff_text(worktree: &Path, base: &str, path: Option<&Path>) -> Result<String, WorkspaceError> {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(worktree)
+        .arg("diff")
+        .arg("--no-ext-diff")
+        .arg("--no-color")
+        .arg(base);
+    if let Some(path) = path {
+        command.arg("--").arg(git_path(path));
+    }
+    let output = command.output()?;
+    if !output.status.success() {
+        return Err(WorkspaceError::Git {
+            message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn git_numstat(worktree: &Path, base: &str, path: Option<&Path>) -> Result<(usize, usize), WorkspaceError> {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(worktree)
+        .arg("diff")
+        .arg("--numstat")
+        .arg(base);
+    if let Some(path) = path {
+        command.arg("--").arg(git_path(path));
+    }
+    let output = command.output()?;
+    if !output.status.success() {
+        return Err(WorkspaceError::Git {
+            message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    Ok(parse_numstat(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn parse_numstat(output: &str) -> (usize, usize) {
+    let mut additions = 0_usize;
+    let mut deletions = 0_usize;
+    for line in output.lines() {
+        let mut fields = line.split('\t');
+        let added = fields.next().unwrap_or_default().trim();
+        let deleted = fields.next().unwrap_or_default().trim();
+        if added != "-" {
+            additions += added.parse::<usize>().unwrap_or(0);
+        }
+        if deleted != "-" {
+            deletions += deleted.parse::<usize>().unwrap_or(0);
+        }
+    }
+    (additions, deletions)
+}
+
+fn git_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// Component-wise containment check. Both sides are expected to be
+/// canonicalized; on Windows the comparison is case-insensitive.
+fn is_within(root: &Path, candidate: &Path) -> bool {
+    let mut candidate_components = candidate.components();
+    for root_component in root.components() {
+        match candidate_components.next() {
+            Some(candidate_component) if component_eq(root_component, candidate_component) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn component_eq(left: std::path::Component<'_>, right: std::path::Component<'_>) -> bool {
+    #[cfg(windows)]
+    {
+        left.as_os_str().to_string_lossy().to_lowercase()
+            == right.as_os_str().to_string_lossy().to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
 }
 
 /// Extract the conflicted paths from `git merge-tree --write-tree` output.
@@ -754,5 +1033,105 @@ mod tests {
             .expect("recycle remove");
         assert_eq!(outcome, RecycleOutcome::Removed);
         assert!(!handle.path.exists());
+    }
+
+    #[test]
+    fn status_summary_parses_branch_ahead_behind_and_paths() {
+        let summary = parse_status_summary(
+            "## hive/n_abc...origin/main [ahead 2, behind 1]\n M modified.rs\nM  staged.rs\n?? untracked.txt\nA  added.rs\n D deleted.rs\n",
+        );
+        assert_eq!(summary.branch, "hive/n_abc");
+        assert_eq!(summary.ahead, 2);
+        assert_eq!(summary.behind, 1);
+        assert_eq!(summary.staged, vec!["staged.rs", "added.rs"]);
+        assert_eq!(summary.unstaged, vec!["modified.rs", "deleted.rs"]);
+        assert_eq!(summary.untracked, vec!["untracked.txt"]);
+    }
+
+    #[test]
+    fn branch_header_without_upstream_reports_zero_ahead_behind() {
+        let (branch, ahead, behind) = parse_branch_header("hive/n_xyz");
+        assert_eq!(branch, "hive/n_xyz");
+        assert_eq!(ahead, 0);
+        assert_eq!(behind, 0);
+    }
+
+    #[test]
+    fn numstat_sums_additions_and_deletions_and_skips_binary() {
+        assert_eq!(parse_numstat("3\t2\tREADME.md\n1\t0\tsrc/lib.rs\n"), (4, 2));
+        assert_eq!(parse_numstat("-\t-\timg.bin\n"), (0, 0));
+    }
+
+    #[test]
+    fn base_revision_resolves_to_worktree_fork_point() {
+        let dir = TempDir::new("base-rev");
+        init_repo(dir.path());
+        let manager = WorktreeManager::new(dir.path());
+        let base = head_revision_at(dir.path()).expect("project head");
+        let handle = manager.create(NodeId::new(), "HEAD").expect("create");
+
+        assert_eq!(manager.base_revision(&handle).expect("base"), base);
+
+        std::fs::write(handle.path.join("feature.txt"), b"feature").expect("write");
+        run_git(&handle.path, &["add", "feature.txt"]);
+        run_git(&handle.path, &["commit", "-q", "-m", "feature"]);
+        assert_eq!(manager.base_revision(&handle).expect("base"), base);
+    }
+
+    #[test]
+    fn status_summary_reads_real_worktree_state() {
+        let dir = TempDir::new("status-summary");
+        init_repo(dir.path());
+        let manager = WorktreeManager::new(dir.path());
+        let handle = manager.create(NodeId::new(), "HEAD").expect("create");
+
+        std::fs::write(handle.path.join("README.md"), b"modified\n").expect("modify");
+        std::fs::write(handle.path.join("staged.txt"), b"staged").expect("staged");
+        run_git(&handle.path, &["add", "staged.txt"]);
+        std::fs::write(handle.path.join("untracked.txt"), b"untracked").expect("untracked");
+
+        let summary = manager.status_summary(&handle).expect("summary");
+        assert_eq!(summary.branch, handle.branch);
+        assert_eq!(summary.unstaged, vec!["README.md"]);
+        assert_eq!(summary.staged, vec!["staged.txt"]);
+        assert_eq!(summary.untracked, vec!["untracked.txt"]);
+    }
+
+    #[test]
+    fn diff_reports_stats_and_rejects_escaping_path() {
+        let dir = TempDir::new("diff");
+        init_repo(dir.path());
+        let manager = WorktreeManager::new(dir.path());
+        let handle = manager.create(NodeId::new(), "HEAD").expect("create");
+        std::fs::write(handle.path.join("README.md"), b"one\ntwo\n").expect("modify");
+        run_git(&handle.path, &["add", "README.md"]);
+        run_git(&handle.path, &["commit", "-q", "-m", "change readme"]);
+
+        let base = manager.base_revision(&handle).expect("base");
+        let diff = manager.diff(&handle, &base, None).expect("diff");
+        assert_eq!(diff.additions, 2);
+        assert_eq!(diff.deletions, 1);
+        assert!(diff.patch.contains("two"));
+
+        let error = manager
+            .diff(&handle, &base, Some(Path::new("../outside")))
+            .expect_err("escaping path");
+        assert!(matches!(error, WorkspaceError::PathOutsideBaseDir { .. }));
+    }
+
+    #[test]
+    fn is_within_is_case_insensitive_on_windows() {
+        #[cfg(windows)]
+        {
+            let root = std::path::Path::new(r"C:\Repo\Worktree");
+            assert!(is_within(root, &std::path::PathBuf::from(r"c:\repo\worktree\src\a.rs")));
+            assert!(!is_within(root, &std::path::PathBuf::from(r"C:\Repo\Other\a.rs")));
+        }
+        #[cfg(not(windows))]
+        {
+            let root = std::path::Path::new("/repo/worktree");
+            assert!(is_within(root, std::path::Path::new("/repo/worktree/src/a.rs")));
+            assert!(!is_within(root, std::path::Path::new("/repo/other/a.rs")));
+        }
     }
 }
