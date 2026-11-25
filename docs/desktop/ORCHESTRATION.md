@@ -36,13 +36,13 @@
 
 ### B02 实时流/控制面（W1，等 B01 合并）
 
-- 输出：ephemeral `agent.delta` SSE（不写 `events` 表）；cancel/pause/resume/retry 控制端点；approval 完整参数与 diff。
+- 输出：ephemeral `agent.delta` SSE（不写 `events` 表）；cancel/pause/resume/retry 控制端点；approval 完整参数（不含 diff）。
 - 范围：`hive-llm` 增量发射、`hive-server` 路由/SSE/state、必要时 `hive-runtime` 控制。
 - 禁止：与 B01/B03 抢 `lib.rs`/`routes.rs`/`state.rs`；写前端。
 - 验收：delta 流 token 级实时、断线用 seq 补齐、cancel/pause/resume/retry 语义符合 PROTOCOL、审批参数完整。
-- 模型：`auto/deepseek-v4-pro` high。
+- 模型：`auto/deepseek-v4-pro` xhigh。若实测过宽，允许 W1 中途拆 B02a/B02b，先报 H00。
 
-### B03 Tauri 后端集成（W1）
+### B03 Tauri 后端集成（W2，等 B02 合并）
 
 - 输出：`origin_allowed` 放行 `tauri://localhost`/`http://tauri.localhost`；本地 token；`HIVE_PORT=0` ready 握手；sidecar 进程回收。
 - 范围：`hive-server`（`lib.rs`/`main.rs`/`state.rs`）。
@@ -50,11 +50,19 @@
 - 验收：Tauri WebView origin 不再 403；token 校验有效；`HIVE_PORT=0` 返回实际端口；退出回收 sidecar 进程树。
 - 模型：`auto/deepseek-v4.1-flash` high。
 
+### B04 Review 后端（W3，等 B03 合并）
+
+- 输出：worktree 列表/状态、diff、merge preview/apply、approval diff 上下文。
+- 范围：`hive-workspace` 读侧 + `hive-server` 路由（`/api/worktrees`、`/api/diff`、`/api/merge` 等）。
+- 禁止：写前端；与 B02/B03 抢 `lib.rs`/`routes.rs`/`state.rs`。
+- 验收：worktree 列表/状态可查；diff 可出；merge preview/apply 与 `hive-workspace` 语义一致；approval 带 diff 上下文。
+- 模型：`auto/deepseek-v4-pro` xhigh。
+
 ### F01 Tauri 壳（W1）
 
 - 输出：新建 `desktop/`：Tauri 2 + React 19 + TypeScript + IPC 桥 + sidecar 启动。
 - 禁止：写业务视图；引入未确认依赖（npm 安装前先问）。
-- 验收：`desktop/` 能 `npm run tauri dev` 拉起窗口并连上后端；IPC 可读 health/state。
+- 验收：仅 Tauri 壳/窗口/IPC 桩/sidecar 骨架可启动；真正 Tauri→Hive 联调由 F03 在 B03 合并后验证；F01 不得声称 API 已接通。
 - 模型：`auto/glm-5.3` high。
 
 ### F02 设计系统（W2）
@@ -83,6 +91,7 @@
 
 ### F06 Review / diff / worktree（W4）
 
+- 输入：F02、F03、B04。
 - 输出：`desktop/src/views/review/`。
 - 验收：diff 展示、worktree 状态、审批决定闭环。
 - 模型：`auto/glm-5.3` high。

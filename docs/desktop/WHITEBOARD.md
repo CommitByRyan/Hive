@@ -13,9 +13,10 @@ W0 只开两个对话：F00 前端契约 + B01 transcript/模型目录；B02 等
 ## 1. 当前基线
 
 - 仓库：`D:\Downloads\24096\Documents\AAA_codex_code\Hive`
-- HEAD：`38a7fa5`（0.1.2 已发布并推送；本地工作区干净）
+- HEAD：`35d2ade`（本地 main，工作区干净）
 - Rust workspace + HTTP/SSE + 极简 Web 控制台；SQLite schema V6，事件 schema V1，Handoff schema V1。
-- 远端 `origin=https://github.com/CommitByRyan/Hive.git`；`origin/main=05182db`（0.1.1），`38a7fa5` 已在本地 main 但尚未 push。
+- 远端 `origin=https://github.com/CommitByRyan/Hive.git`；`origin/main=38a7fa5`（0.1.2 已推送）。
+- main 领先 origin 3 个 `docs/desktop/` 编排提交（`5efd2bd`/`3902db2`/`35d2ade`），未 push。
 - 本机 Magpie 网关 `http://127.0.0.1:3425/v1`；`auto/*` 组 9 个模型，`workbuddy/*`/`workbuddy-ai/*`/`qoder-cn/*` 为固定路由备选。
 
 ## 2. 后端缺口（桌面必须补齐，不假设已有）
@@ -32,14 +33,15 @@ W0 只开两个对话：F00 前端契约 + B01 transcript/模型目录；B02 等
 |---|---|---|---|---|---|
 | F00 | 前端契约（只写文档） | `docs/desktop/FRONTEND_CONTRACT.md` | `auto/deepseek-v4-pro` xhigh | 读 PROTOCOL/ARCHITECTURE/state | W0 |
 | B01 | transcript + 模型目录 | `crates/hive-store`、`crates/hive-server`、ADR 0007 | `auto/deepseek-v4-pro` xhigh | 无（独立 worktree） | W0 |
-| B02 | 实时流/控制面 | `hive-llm` 增量、`hive-server` 路由/SSE/state、`hive-runtime` 控制 | `auto/deepseek-v4-pro` high | B01 合并后 | W1 |
+| B02 | 实时流/控制面（不含 diff） | `hive-llm` 增量、`hive-server` 路由/SSE/state、`hive-runtime` 控制；approval 完整参数 | `auto/deepseek-v4-pro` xhigh | B01 合并后 | W1 |
 | B03 | Tauri 后端集成 | `hive-server`（origin/port/token/sidecar）、`main.rs` | `auto/deepseek-v4.1-flash` high | B02 合并后（共享 `lib.rs`/`state.rs`） | W2 |
+| B04 | Review 后端 | worktree 列表/状态、diff、merge preview/apply、approval diff 上下文 | `auto/deepseek-v4-pro` xhigh | B03 合并后 | W3 |
 | F01 | Tauri 壳 | 新建 `desktop/`（Tauri 2 + React 19 + TS + IPC） | `auto/glm-5.3` high | F00（契约）、B03（联调） | W1 |
 | F02 | 设计系统 | `desktop/src/design/`（token、组件、布局） | `auto/glm-5.3` high | F00 | W2 |
 | F03 | 数据层 | `desktop/src/data/`（API client、SSE 重连、状态） | `auto/deepseek-v4.1-flash` high | F00、B02 | W2 |
 | F04 | Mission 时间线（Thread） | `desktop/src/views/thread/` | `auto/glm-5.3` high | F02、F03 | W3 |
 | F05 | DAG/Agent（Plan） | `desktop/src/views/plan/` | `auto/glm-5.3` high | F02、F03 | W3 |
-| F06 | Review（diff/worktree/审批） | `desktop/src/views/review/` | `auto/glm-5.3` high | F02、F03、B02 | W4 |
+| F06 | Review（diff/worktree/审批） | `desktop/src/views/review/` | `auto/glm-5.3` high | F02、F03、B04 | W4 |
 | F07 | 模型/设置 | `desktop/src/views/settings/` | `auto/glm-5.3` max | F02、B01 | W4 |
 | F08 | 打包/QA | `desktop/` 构建、签名占位、安装演练 | `auto/deepseek-v4.1-flash` high | F01–F07 | W5 |
 | A01 | 独立审计 | 只读，`docs/desktop/audits/A01-*.md` | `auto/kimi-k3.1-pro` high | F08、B01–B03 | W6 |
@@ -54,12 +56,13 @@ F00 ─┬─> B02 ──> F03 ─┬─> F04
      ├─> F02 ──> F04/F05/F06/F07
      └─> F07
 B01 ──> B02（路由合并后再开）
-B01 ──> B02 ──> B03（共享 hive-server lib.rs/state.rs，串行）
+B01 ──> B02 ──> B03 ──> B04（共享 hive-server lib.rs/routes.rs/state.rs，串行）
+B04 ──> F06（Review 后端）
 B01 ──> F07（模型目录）
-B01+B02+B03 ──> A01
+B01+B02+B03+B04 ──> A01
 ```
 
-- `hive-server` 的 `lib.rs`/`routes.rs`/`state.rs` 是共享文件，B01→B02→B03 默认串行。
+- `hive-server` 的 `lib.rs`/`routes.rs`/`state.rs` 是共享文件，B01→B02→B03→B04 默认串行。
 - F00 与 B01 并行：F00 只写文档，B01 只改 `hive-store`/`hive-server` + ADR，无文件重叠。
 - F02/F03 可并行；F04/F05 依赖 F02+F03；F06/F07 在 F02/F03 之后。
 
@@ -68,9 +71,10 @@ B01+B02+B03 ──> A01
 | 文件/目录 | 唯一写者 |
 |---|---|
 | `crates/hive-store/**` | B01（V7 后冻结，后续由 H00 集成） |
-| `crates/hive-server/src/lib.rs`、`routes.rs`、`state.rs`、`sse.rs` | B01 → B02 → B03 串行 |
+| `crates/hive-server/src/lib.rs`、`routes.rs`、`state.rs`、`sse.rs` | B01 → B02 → B03 → B04 串行 |
 | `crates/hive-llm/src/**` | B02（增量流） |
 | `crates/hive-runtime/src/**` | B02（控制面） |
+| `crates/hive-workspace/src/**` | B04（worktree 列表/状态、diff、merge preview/apply） |
 | `docs/ADR/0007-*.md` | B01 |
 | `docs/desktop/FRONTEND_CONTRACT.md` | F00 |
 | `docs/desktop/WHITEBOARD.md`、`ORCHESTRATION.md` | H00-D |
@@ -81,9 +85,9 @@ B01+B02+B03 ──> A01
 | 波次 | 对话 | 并行方式 |
 |---|---|---|
 | W0 | F00 + B01 | F00 main 单文件产出；B01 独立 worktree |
-| W1 | B02 + F01 | B02 后端单写者（hive-server/hive-llm/hive-runtime）；F01 前端新目录 `desktop/`，与 B02 无重叠 |
+| W1 | B02 + F01 | B02 后端单写者（hive-server/hive-llm/hive-runtime，不含 diff）；F01 前端新目录 `desktop/`，与 B02 无重叠 |
 | W2 | B03 + F02 + F03 | B03 后端单写者（等 B02 合并）；F02/F03 前端目录不重叠 |
-| W3 | F04 + F05 | 双前端写者 |
+| W3 | B04 + F04 + F05 | B04 后端单写者（等 B03 合并）；F04/F05 前端目录不重叠 |
 | W4 | F06 + F07 | 双前端写者 |
 | W5 | F08 | 单写者（打包整合） |
 | W6 | A01 | 只读审计 |
@@ -125,6 +129,8 @@ B01+B02+B03 ──> A01
 | B01 依赖 `HIVE_TOOLCHAIN_ROOT` 才找得到被忽略的 `work/` 工具链 | worktree 无 `work/`，裸 cargo 会误用全局工具链 | B01 按 prompt 设置环境变量 |
 | `docs/PROTOCOL.md` §10 需补 V7 `agent_messages` 行 | 契约冻结文件，B01 不写 | H00 在 B01 ADR 后收口 |
 | F00 与 B01 并行时的接口形状 | B01 按本白板 §2 已指定的最小端点实现；F00 补全契约；偏差由 H00-D 收敛 | H00-D |
-| `GET /api/models` 是否暴露 pricing/native_endpoints | 本地控制台元数据；是否脱敏由 F00 契约定 | F00/H00-D |
-| B02 控制面含 worktree/diff/merge，可能过宽 | 若 B02 过重，拆出 `B02b worktree/diff/merge HTTP` 串行 | H00-D |
+| `GET /api/models` 是否暴露 pricing/native_endpoints | F00 只给推荐与风险，不替 H00 决定 | H00 收口 |
+| B02 若实测过宽 | 允许 W1 中途拆 B02a/B02b，但先报 H00 | H00-D |
 | B02 与 B03 都改 `hive-server` 的 `lib.rs`/`state.rs` | 原拆分把 B02/B03 同波并行会写冲突，已改为 B02→B03 串行 | H00-D |
+| Tauri Windows 原生构建缺 MSVC（只有 stable-x86_64-pc-windows-gnu，cl.exe/link.exe 未找到） | F01/B03 若触及原生构建，先报阻塞并等授权 | H00/用户授权 |
+| npm install 需先报批 | 前端 F0x 装依赖前先问 | H00/用户授权 |
