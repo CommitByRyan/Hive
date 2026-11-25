@@ -33,7 +33,7 @@ W0 只开两个对话：F00 前端契约 + B01 transcript/模型目录；B02 等
 |---|---|---|---|---|---|
 | F00 | 前端契约（只写文档） | `docs/desktop/FRONTEND_CONTRACT.md` | `auto/deepseek-v4-pro` xhigh | 读 PROTOCOL/ARCHITECTURE/state | W0 |
 | B01 | transcript + 模型目录 | `crates/hive-store`、`crates/hive-server`、ADR 0007 | `auto/deepseek-v4-pro` xhigh | 无（独立 worktree） | W0 |
-| B02 | 实时流/控制面（不含 diff） | `hive-llm` 增量、`hive-server` 路由/SSE/state、`hive-runtime` 控制；approval 完整参数 | `auto/deepseek-v4-pro` xhigh | B01 合并后 | W1 |
+| B02 | 实时流/控制面（不含 diff） | `hive-llm` 增量、`hive-server` 路由/SSE/state、`hive-runtime` 控制；agent.delta、pause/resume/cancel/retry/abort、approval 完整参数；ADR 0008 | `auto/deepseek-v4-pro` xhigh | B01 合并后 | W1 |
 | B03 | Tauri 后端集成 | `hive-server`（origin/port/token/sidecar）、`main.rs` | `auto/deepseek-v4.1-flash` high | B02 合并后（共享 `lib.rs`/`state.rs`） | W2 |
 | B04 | Review 后端 | worktree 列表/状态、diff、merge preview/apply、approval diff 上下文 | `auto/deepseek-v4-pro` xhigh | B03 合并后 | W3 |
 | F01 | Tauri 壳 | 新建 `desktop/`（Tauri 2 + React 19 + TS + IPC） | `auto/glm-5.3` high | F00（契约）、B03（联调） | W1 |
@@ -134,3 +134,12 @@ B01+B02+B03+B04 ──> A01
 | B02 与 B03 都改 `hive-server` 的 `lib.rs`/`state.rs` | 原拆分把 B02/B03 同波并行会写冲突，已改为 B02→B03 串行 | H00-D |
 | Tauri Windows 原生构建缺 MSVC（只有 stable-x86_64-pc-windows-gnu，cl.exe/link.exe 未找到） | F01/B03 若触及原生构建，先报阻塞并等授权 | H00/用户授权 |
 | npm install 需先报批 | 前端 F0x 装依赖前先问 | H00/用户授权 |
+
+## 11. H00 裁决（2026-11-25，已生效）
+
+1. `GET /api/models` 暴露 `pricing`；`native_endpoints`/`modalities` v1 不暴露。示例 `reasoning_levels` 用真实值（Magpie 现为 none/high/xhigh，不含 low/ultra），并标注示例非权威、运行时以目录为准。
+2. transcript 分页：默认 `turn_limit=50`、上限 200、响应含 `has_more`，禁止默认全量。V7 `agent_messages` 随 mission 级联删除并纳入 retention 清理，不得成为无限期影子存储；ADR 0007 写明级联/保留策略。API 返回的 arguments/tool 内容脱敏，禁止回传密钥。
+3. worktree/diff/merge 端点归 B04；approval 的 diff 由 B04 生成。B02 只保留 agent.delta、pause/resume/cancel/retry/abort、approval 完整参数。
+4. pause/resume 新增持久事件 `mission.paused`/`mission.resumed`，写 ADR 0008（B02 负责）；不走“前端重拉快照”规避事件。不改 `docs/PROTOCOL.md`，H00 后续统一收口。
+5. F01 验收：`desktop/` 能拉起窗口、IPC 桩可调用、sidecar 骨架存在；不写“IPC 能读 health/state”。Tauri→Hive 真正联调归 F03（B03 合并后验证）。
+6. B02/B04 用 `auto/deepseek-v4-pro` xhigh；F01 用 `auto/glm-5.3` high。

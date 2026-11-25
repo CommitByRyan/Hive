@@ -31,12 +31,12 @@
 - 输出：V7 迁移 `agent_messages` 表 + transcript 读模型；`GET /api/missions/{id}/transcript`；`GET /api/models`；`docs/ADR/0007-*.md`。
 - 范围：只改 `crates/hive-store`、`crates/hive-server`，新增 ADR 0007。不改 V1–V6 迁移。
 - 禁止：改 `docs/PROTOCOL.md`（§10 的 V7 行留 H00）、改 V1–V6、push、归档。
-- 验收：`pwsh -File scripts/cargo.ps1 test --workspace` 通过；fresh→V7 与 V6→V7 迁移双绿；transcript 能按 turn 回放完整 Agent 回答；`/api/models` 返回目录。
+- 验收：`pwsh -File scripts/cargo.ps1 test --workspace` 通过；fresh→V7 与 V6→V7 迁移双绿；transcript 分页默认 `turn_limit=50`、上限 200、响应含 `has_more`，禁止默认全量；`agent_messages` 随 mission 级联删除并纳入 retention 清理（ADR 0007 写明）；arguments/tool 内容脱敏、不回传密钥；`/api/models` 暴露 `pricing`、v1 不暴露 `native_endpoints`/`modalities`、示例 `reasoning_levels` 用真实值并标注非权威。
 - 模型：`auto/deepseek-v4-pro` xhigh；独立 worktree；`HIVE_TOOLCHAIN_ROOT=<主仓绝对路径>`。
 
 ### B02 实时流/控制面（W1，等 B01 合并）
 
-- 输出：ephemeral `agent.delta` SSE（不写 `events` 表）；cancel/pause/resume/retry 控制端点；approval 完整参数（不含 diff）。
+- 输出：ephemeral `agent.delta` SSE（不写 `events` 表）；pause/resume/cancel/retry/abort 控制端点；approval 完整参数（不含 diff，diff 由 B04 生成）；ADR 0008（`mission.paused`/`mission.resumed`）。
 - 范围：`hive-llm` 增量发射、`hive-server` 路由/SSE/state、必要时 `hive-runtime` 控制。
 - 禁止：与 B01/B03 抢 `lib.rs`/`routes.rs`/`state.rs`；写前端。
 - 验收：delta 流 token 级实时、断线用 seq 补齐、cancel/pause/resume/retry 语义符合 PROTOCOL、审批参数完整。
@@ -62,7 +62,7 @@
 
 - 输出：新建 `desktop/`：Tauri 2 + React 19 + TypeScript + IPC 桥 + sidecar 启动。
 - 禁止：写业务视图；引入未确认依赖（npm 安装前先问）。
-- 验收：仅 Tauri 壳/窗口/IPC 桩/sidecar 骨架可启动；真正 Tauri→Hive 联调由 F03 在 B03 合并后验证；F01 不得声称 API 已接通。
+- 验收：`desktop/` 能拉起窗口、IPC 桩可调用、sidecar 骨架存在；不写“IPC 能读 health/state”；Tauri→Hive 真正联调归 F03（B03 合并后验证）。
 - 模型：`auto/glm-5.3` high。
 
 ### F02 设计系统（W2）
