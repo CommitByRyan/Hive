@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hive_events::{EventBus, MissionFilter};
-use hive_llm::ModelCatalog;
+use hive_llm::{ChatTransport, Gateway, ModelCatalog};
 use hive_runtime::{global_metrics, AgentDelta, RetentionPolicy};
 use hive_store::Store;
 use hive_types::{EventEnvelope, EventInput};
@@ -82,6 +82,13 @@ impl AppState {
                 .parse::<IpAddr>()
                 .map(|ip| !ip.is_loopback())
                 .unwrap_or(true)
+    }
+
+    /// Attach the startup catalog to a gateway. An empty catalog rejects every
+    /// model request before transport I/O; unsupported reasoning levels fail
+    /// the same way.
+    pub fn model_gateway<T: ChatTransport>(&self, gateway: Gateway<T>) -> Gateway<T> {
+        gateway.with_model_catalog(self.catalog.clone())
     }
 
     pub fn bind_addr(&self) -> String {
@@ -252,5 +259,18 @@ mod tests {
         let state = state.with_token(Some(String::new()));
         assert!(!state.authentication_required());
         assert_eq!(state.token(), None);
+    }
+
+    #[tokio::test]
+    async fn empty_catalog_builds_a_fail_closed_model_gateway() {
+        use hive_llm::{ChatRequest, LlmError, Message, MockTransport};
+
+        let state = state();
+        let transport = MockTransport::default();
+        let gateway = state.model_gateway(Gateway::new(transport));
+        let request = ChatRequest::new("qoder-cn/hmodel", vec![Message::user("hi")]);
+        let error = gateway.complete(&request).expect_err("catalog unavailable");
+        assert!(matches!(error, LlmError::ModelCatalogUnavailable));
+        assert_eq!(gateway.transport().request_count(), 0);
     }
 }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hive_config::Config;
-use hive_llm::ModelCatalog;
+use hive_llm::{load_model_catalog, LlmError, ModelCatalog};
 use hive_runtime::RetentionPolicy;
 use hive_server::{build_router, AppState, RETENTION_PERIOD, TICK_PERIOD};
 use hive_store::Store;
@@ -82,8 +82,13 @@ async fn main() {
         }
     };
 
-    let state = AppState::new(store, ModelCatalog::new(), mode, host.clone(), actual_port)
-        .with_token(token);
+    let api_key = (!config.api_key().is_empty()).then(|| config.api_key().to_owned());
+    let catalog = catalog_for_startup(load_model_catalog(
+        config.base_url(),
+        api_key,
+        Duration::from_secs(10),
+    ));
+    let state = AppState::new(store, catalog, mode, host.clone(), actual_port).with_token(token);
     state.start_tick_loop(TICK_PERIOD);
     if let Some(policy) = retention_policy {
         state.start_retention_loop(RETENTION_PERIOD, policy);
@@ -146,6 +151,31 @@ async fn shutdown_signal() {
 
 fn ready_line(host: &str, port: u16) -> String {
     format!("HIVE_READY host={host} port={port}")
+}
+
+fn catalog_for_startup(result: Result<ModelCatalog, LlmError>) -> ModelCatalog {
+    match result {
+        Ok(catalog) => {
+            eprintln!("model catalog loaded: {} model(s)", catalog.len());
+            catalog
+        }
+        Err(error) => {
+            eprintln!(
+                "model catalog unavailable: {}; model execution is disabled",
+                catalog_failure_summary(&error)
+            );
+            ModelCatalog::default()
+        }
+    }
+}
+
+fn catalog_failure_summary(error: &LlmError) -> String {
+    match error {
+        LlmError::Api { status, .. } => format!("HTTP {status}"),
+        LlmError::Timeout => "request timed out".to_owned(),
+        LlmError::Transport(_) => "transport request failed".to_owned(),
+        _ => "invalid models response".to_owned(),
+    }
 }
 
 fn prepare_database(data_dir: &Path) -> Result<PathBuf, String> {
@@ -337,6 +367,26 @@ mod tests {
         assert_eq!(line, format!("HIVE_READY host=127.0.0.1 port={port}"));
         assert_eq!(line.lines().count(), 1);
         assert!(!line.contains("token"));
+    }
+
+    #[test]
+    fn startup_catalog_failure_keeps_an_explicitly_empty_catalog() {
+        let secret = "catalog-secret";
+        let error = LlmError::Transport(format!("request failed with {secret}"));
+        assert!(!catalog_failure_summary(&error).contains(secret));
+        assert!(catalog_for_startup(Err(error)).is_empty());
+    }
+
+    #[test]
+    fn startup_catalog_success_preserves_real_models() {
+        let catalog = ModelCatalog::from_json_str(
+            r#"{"data":[{"id":"qoder-cn/hmodel","reasoning_levels":["low","high","max"]}]}"#,
+        )
+        .expect("catalog");
+        let loaded = catalog_for_startup(Ok(catalog));
+        assert!(loaded.contains("qoder-cn/hmodel"));
+        assert!(loaded.supports_reasoning_level("qoder-cn/hmodel", "max"));
+        assert!(!loaded.supports_reasoning_level("qoder-cn/hmodel", "xhigh"));
     }
 
     #[tokio::test]
