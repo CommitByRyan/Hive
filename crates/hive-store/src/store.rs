@@ -1812,6 +1812,30 @@ impl Store {
         Ok(out)
     }
 
+    /// Look up a still-pending approval for the same node/tool/request hash,
+    /// used by the Review merge endpoint to keep duplicate merge requests from
+    /// stacking unbounded pending approvals.
+    pub fn find_pending_approval_by_hash(
+        &self,
+        node_id: NodeId,
+        tool_name: &str,
+        request_hash: &str,
+        now_ms: i64,
+    ) -> StoreResult<Option<ApprovalRecord>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {APPROVAL_COLUMNS} FROM approvals WHERE node_id = ?1 AND tool_name = ?2 AND request_hash = ?3 AND state = 'pending' AND expires_at_ms > ?4 ORDER BY created_at_ms ASC LIMIT 1"
+        ))?;
+        let mut rows = stmt.query_map(
+            params![node_id.to_string(), tool_name, request_hash, now_ms],
+            raw_approval_row,
+        )?;
+        match rows.next() {
+            Some(Ok(raw)) => Ok(Some(parse_approval(raw)?)),
+            Some(Err(error)) => Err(StoreError::from(error)),
+            None => Ok(None),
+        }
+    }
+
     /// Consume an approved approval exactly once, guarded by the tool call,
     /// request hash, attempt and lease token. All checks and the update happen
     /// in one immediate transaction, so concurrent consumers cannot both win.

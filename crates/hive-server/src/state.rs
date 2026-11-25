@@ -37,6 +37,7 @@ pub struct AppState {
     pub(crate) transport: Option<Arc<dyn ChatTransport + Send + Sync>>,
     pub(crate) missions: Arc<Mutex<HashMap<MissionId, Arc<runtime::MissionHandle>>>>,
     pub(crate) node_slots: Arc<Semaphore>,
+    pub(crate) workspace_root: Option<PathBuf>,
     pub mode: String,
     pub host: String,
     pub port: u16,
@@ -63,6 +64,7 @@ impl AppState {
             transport: None,
             missions: Arc::new(Mutex::new(HashMap::new())),
             node_slots: Arc::new(Semaphore::new(runtime::DEFAULT_GLOBAL_MAX_PARALLEL)),
+            workspace_root: None,
             mode,
             host,
             port,
@@ -82,6 +84,13 @@ impl AppState {
         self.token = token
             .filter(|value| !value.is_empty())
             .map(Arc::<str>::from);
+        self
+    }
+
+    /// Set the repository root whose managed worktrees (`<root>/.hive/worktrees`)
+    /// the Review endpoints list and inspect.
+    pub fn with_workspace_root(mut self, root: PathBuf) -> Self {
+        self.workspace_root = Some(root);
         self
     }
 
@@ -113,6 +122,7 @@ impl AppState {
     ) -> Self {
         self.db_path = Some(db_path);
         self.node_slots = Arc::new(Semaphore::new(config.global_max_parallel.max(1)));
+        self.workspace_root = Some(config.sandbox_dir.clone());
         self.runtime_config = Some(config);
         self.transport = Some(transport);
         self
@@ -328,6 +338,7 @@ impl Clone for AppState {
             transport: self.transport.clone(),
             missions: self.missions.clone(),
             node_slots: self.node_slots.clone(),
+            workspace_root: self.workspace_root.clone(),
             mode: self.mode.clone(),
             host: self.host.clone(),
             port: self.port,

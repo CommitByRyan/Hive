@@ -5,7 +5,7 @@
 //! `base_dir` (default `<project_root>/.hive/worktrees`) so a node can only
 //! touch its own directory and removals cannot escape the worktree root.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use hive_types::NodeId;
@@ -23,6 +23,8 @@ pub enum WorkspaceError {
     ProjectRootAsWorktree(String),
     #[error("project root `{0}` is dirty; merge refused")]
     DirtyProjectRoot(String),
+    #[error("invalid base revision `{0}`")]
+    InvalidBase(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -208,10 +210,11 @@ impl WorktreeManager {
         if let Some(path) = path {
             self.ensure_subpath_within(handle, path)?;
         }
-        let patch = git_diff_text(&handle.path, base, path)?;
-        let (additions, deletions) = git_numstat(&handle.path, base, path)?;
+        let resolved = resolve_commit(&handle.path, base)?;
+        let patch = git_diff_text(&handle.path, &resolved, path)?;
+        let (additions, deletions) = git_numstat(&handle.path, &resolved, path)?;
         Ok(WorktreeDiff {
-            base: base.to_owned(),
+            base: resolved,
             path: path.map(|value| value.to_string_lossy().into_owned()),
             patch,
             additions,
@@ -432,15 +435,63 @@ impl WorktreeManager {
         handle: &WorktreeHandle,
         subpath: &Path,
     ) -> Result<(), WorkspaceError> {
-        let root = handle.path.canonicalize()?;
-        let target = canonical_target(&handle.path.join(subpath));
-        if !is_within(&root, &target) {
+        resolve_relative(&handle.path, subpath)?;
+        Ok(())
+    }
+}
+
+/// Validate a repo-relative subpath against a root and resolve it to an
+/// absolute path. Rejects absolute paths, lexical `..` traversal, and
+/// junction/symlink escapes by canonicalizing the deepest existing ancestor
+/// before the containment check.
+pub fn resolve_relative(root: &Path, subpath: &Path) -> Result<PathBuf, WorkspaceError> {
+    for component in subpath.components() {
+        if matches!(
+            component,
+            Component::Prefix(_) | Component::RootDir | Component::ParentDir
+        ) {
             return Err(WorkspaceError::PathOutsideBaseDir {
                 path: subpath.display().to_string(),
             });
         }
-        Ok(())
     }
+    let root = root.canonicalize()?;
+    let target = resolve_subpath(&root, subpath)?;
+    if !is_within(&root, &target) {
+        return Err(WorkspaceError::PathOutsideBaseDir {
+            path: subpath.display().to_string(),
+        });
+    }
+    Ok(target)
+}
+
+/// Resolve a repo-relative subpath against a canonical root by walking up to
+/// the deepest existing ancestor, canonicalizing it (which resolves junctions
+/// and symlinks), then re-appending the missing tail. This prevents
+/// non-existent ancestors from bypassing the containment check.
+fn resolve_subpath(root: &Path, subpath: &Path) -> Result<PathBuf, WorkspaceError> {
+    let joined = root.join(subpath);
+    let mut ancestor = joined.clone();
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    while !ancestor.exists() {
+        let name = ancestor.file_name().ok_or_else(|| WorkspaceError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "subpath has no existing ancestor",
+        )))?;
+        missing.push(name.to_os_string());
+        let Some(parent) = ancestor.parent() else {
+            return Err(WorkspaceError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "subpath has no existing ancestor",
+            )));
+        };
+        ancestor = parent.to_path_buf();
+    }
+    let mut resolved = ancestor.canonicalize()?;
+    for component in missing.iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
 }
 
 fn node_slug(node: NodeId) -> String {
@@ -483,6 +534,54 @@ pub fn head_revision_at(path: &Path) -> Result<String, WorkspaceError> {
         Err(WorkspaceError::Git {
             message: format!("rev-parse HEAD returned invalid sha `{sha}`"),
         })
+    }
+}
+
+/// Unified diff of an arbitrary repository working tree against `base`,
+/// without requiring a managed worktree handle. Used by read-only Review
+/// surfaces for repository-scoped tools.
+pub fn diff_at(
+    repo: &Path,
+    base: &str,
+    path: Option<&Path>,
+) -> Result<WorktreeDiff, WorkspaceError> {
+    let resolved = resolve_commit(repo, base)?;
+    let patch = git_diff_text(repo, &resolved, path)?;
+    let (additions, deletions) = git_numstat(repo, &resolved, path)?;
+    Ok(WorktreeDiff {
+        base: resolved,
+        path: path.map(|value| value.to_string_lossy().into_owned()),
+        patch,
+        additions,
+        deletions,
+    })
+}
+
+/// Resolve a user-supplied base revision to a 40/64 hex commit sha so it can
+/// be safely passed to `git diff`/`git diff --numstat` without being
+/// interpreted as a git option. Rejects empty values and anything that begins
+/// with `-`; a non-resolvable revision is reported as [`WorkspaceError::InvalidBase`].
+pub fn resolve_commit(repo: &Path, base: &str) -> Result<String, WorkspaceError> {
+    let base = base.trim();
+    if base.is_empty() || base.starts_with('-') {
+        return Err(WorkspaceError::InvalidBase(base.to_owned()));
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .arg("rev-parse")
+        .arg("--verify")
+        .arg("--end-of-options")
+        .arg(format!("{base}^{{commit}}"))
+        .output()?;
+    if !output.status.success() {
+        return Err(WorkspaceError::InvalidBase(base.to_owned()));
+    }
+    let sha = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if is_hex_sha(&sha) {
+        Ok(sha)
+    } else {
+        Err(WorkspaceError::InvalidBase(base.to_owned()))
     }
 }
 
@@ -1132,6 +1231,62 @@ mod tests {
             let root = std::path::Path::new("/repo/worktree");
             assert!(is_within(root, std::path::Path::new("/repo/worktree/src/a.rs")));
             assert!(!is_within(root, std::path::Path::new("/repo/other/a.rs")));
+        }
+    }
+
+    #[test]
+    fn diff_rejects_traversal_and_absolute_subpaths() {
+        let dir = TempDir::new("escape-subpath");
+        init_repo(dir.path());
+        let manager = WorktreeManager::new(dir.path());
+        let handle = manager.create(NodeId::new(), "HEAD").expect("create");
+        let base = manager.base_revision(&handle).expect("base");
+
+        for subpath in [
+            Path::new("a/../../outside"),
+            Path::new(".."),
+            Path::new("../outside"),
+            Path::new("x/../../../outside"),
+        ] {
+            let error = manager
+                .diff(&handle, &base, Some(subpath))
+                .expect_err("lexical escape must be rejected");
+            assert!(
+                matches!(error, WorkspaceError::PathOutsideBaseDir { .. }),
+                "unexpected error for {subpath:?}: {error}"
+            );
+        }
+
+        #[cfg(windows)]
+        let absolute = Path::new(r"C:\Windows\System32");
+        #[cfg(not(windows))]
+        let absolute = Path::new("/etc/passwd");
+        let error = manager
+            .diff(&handle, &base, Some(absolute))
+            .expect_err("absolute path must be rejected");
+        assert!(matches!(error, WorkspaceError::PathOutsideBaseDir { .. }));
+
+        // Junction/symlink escape is covered by `resolve_subpath`: it
+        // canonicalizes the deepest existing ancestor, which resolves a
+        // junction/symlink to its real target before the containment check.
+        // A live junction test is not built here because directory junctions
+        // require platform-specific creation (mklink) unavailable through the
+        // std fs API without elevation.
+    }
+
+    #[test]
+    fn resolve_commit_rejects_options_and_bad_revisions() {
+        let dir = TempDir::new("resolve-base");
+        init_repo(dir.path());
+        let sha = head_revision_at(dir.path()).expect("head");
+
+        assert_eq!(resolve_commit(dir.path(), "HEAD").expect("head"), sha);
+        assert_eq!(resolve_commit(dir.path(), &sha).expect("sha"), sha);
+        for bad in ["", "  ", "--output=evil", "-h", "not-a-revision"] {
+            assert!(
+                matches!(resolve_commit(dir.path(), bad), Err(WorkspaceError::InvalidBase(_))),
+                "base `{bad}` must be rejected"
+            );
         }
     }
 }

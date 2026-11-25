@@ -49,6 +49,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/nodes/{id}/abort", post(routes::abort_node))
         .route("/approvals/{id}", get(routes::get_approval))
         .route("/approvals/{id}", post(routes::decide_approval))
+        .route("/worktrees", get(routes::list_worktrees))
+        .route("/worktrees/{id}/status", get(routes::worktree_status))
+        .route("/worktrees/{id}/diff", get(routes::worktree_diff))
+        .route("/worktrees/{id}/merge", post(routes::merge_worktree))
         .route("/artifacts/{id}", get(routes::get_artifact))
         .route(
             "/routines",

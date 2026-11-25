@@ -6,18 +6,20 @@ use axum::response::Response;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::path::Path as FsPath;
 
 use hive_llm::ModelCapabilities;
 use hive_runtime::{global_metrics, METRIC_BUDGET_EXCEEDED_TOTAL};
 use hive_store::{
-    AgentMessageRole, ApprovalDecision, ApprovalRecord, ArtifactRecord, MissionListRecord,
-    MissionRecord, NodeRecord, RoutineRecord, RunRecord, TranscriptMessage, TranscriptTurn,
-    UserTranscriptMessage,
+    AgentMessageRole, ApprovalDecision, ApprovalInput, ApprovalRecord, ArtifactRecord,
+    MissionListRecord, MissionRecord, NodeRecord, RoutineRecord, RunRecord, TranscriptMessage,
+    TranscriptTurn, UserTranscriptMessage,
 };
 use hive_types::{
     observe_mission, ApprovalId, ApprovalState, ArtifactId, EventId, EventInput, EventKind,
-    MissionId, NodeId, NodeState, RoutineId,
+    LeaseToken, MissionId, NodeId, NodeState, RoutineId, ToolCallId,
 };
+use hive_workspace::{WorktreeManager, WorkspaceError};
 
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -61,6 +63,13 @@ pub struct TranscriptQuery {
 #[serde(deny_unknown_fields)]
 pub struct ArtifactQuery {
     download: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeDiffQuery {
+    path: Option<String>,
+    base: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -698,8 +707,158 @@ pub async fn get_approval(
         .map(|redacted| serde_json::from_str::<Value>(&redacted).unwrap_or(Value::String(redacted)))
         .unwrap_or(Value::Null);
     value["arguments_preview"] = json!(redact_tool_text(&approval.arguments_preview));
-    value["diff"] = Value::Null;
+    value["diff"] = approval_diff(&state, &approval, arguments.as_deref())?;
     Ok(json_response(StatusCode::OK, value))
+}
+
+pub async fn list_worktrees(State(state): State<AppState>) -> Result<Response, ApiError> {
+    let root = workspace_root(&state)?.to_path_buf();
+    let manager = WorktreeManager::new(root);
+    let handles = manager.list().map_err(workspace_error)?;
+    let mut items = Vec::with_capacity(handles.len());
+    for handle in &handles {
+        let base_revision = manager.base_revision(handle).map_err(workspace_error)?;
+        let status = manager.status(handle).map_err(workspace_error)?;
+        items.push(json!({
+            "id": manager.worktree_id(handle),
+            "path": handle.path.display().to_string(),
+            "branch": handle.branch,
+            "base_revision": base_revision,
+            "status": if status.dirty { "dirty" } else { "clean" },
+            "dirty": status.dirty,
+        }));
+    }
+    Ok(json_response(
+        StatusCode::OK,
+        json!({ "worktrees": items }),
+    ))
+}
+
+pub async fn worktree_status(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let (manager, handle) = find_worktree(&state, &id)?;
+    let summary = manager.status_summary(&handle).map_err(workspace_error)?;
+    Ok(json_response(
+        StatusCode::OK,
+        json!({
+            "branch": summary.branch,
+            "ahead": summary.ahead,
+            "behind": summary.behind,
+            "staged": summary.staged,
+            "unstaged": summary.unstaged,
+            "untracked": summary.untracked,
+        }),
+    ))
+}
+
+pub async fn worktree_diff(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    query: Result<Query<WorktreeDiffQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let params = parse_query(query)?;
+    let (manager, handle) = find_worktree(&state, &id)?;
+    let base = match params.base.as_deref() {
+        None => manager.base_revision(&handle).map_err(workspace_error)?,
+        Some(value) => value.to_owned(),
+    };
+    let path = params
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(FsPath::new);
+    let diff = manager
+        .diff(&handle, &base, path)
+        .map_err(workspace_error)?;
+    let (patch, truncated) = truncate_diff_patch(&diff.patch);
+    Ok(json_response(
+        StatusCode::OK,
+        json!({
+            "path": diff.path,
+            "base": diff.base,
+            "patch": patch,
+            "truncated": truncated,
+            "stats": {
+                "additions": diff.additions,
+                "deletions": diff.deletions,
+            },
+        }),
+    ))
+}
+
+pub async fn merge_worktree(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let (manager, handle) = find_worktree(&state, &id)?;
+    let base_revision = manager.base_revision(&handle).map_err(workspace_error)?;
+    let status = manager.status(&handle).map_err(workspace_error)?;
+    if status.dirty {
+        return Err(ApiError::conflict(
+            "worktree_dirty",
+            "worktree has uncommitted changes; commit or clean before requesting merge",
+        ));
+    }
+    let node_id = handle.node_id.ok_or_else(|| {
+        ApiError::not_found("worktree_not_owned", "worktree is not owned by a node")
+    })?;
+    let worktree_id = manager.worktree_id(&handle);
+    let request_hash = merge_request_hash(&worktree_id, &handle.branch, &base_revision);
+    let arguments_preview = json!({
+        "worktree_id": worktree_id,
+        "branch": handle.branch,
+        "base_revision": base_revision,
+        "target_ref": "HEAD",
+    })
+    .to_string();
+
+    let approval = {
+        let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        let node = store
+            .get_node(node_id)
+            .map_err(ApiError::store)?
+            .ok_or_else(|| {
+                ApiError::not_found(
+                    "worktree_node_not_found",
+                    format!("owning node {node_id} not found"),
+                )
+            })?;
+        let now = hive_store::now_ms();
+        if store
+            .find_pending_approval_by_hash(node.node_id, "git.merge", &request_hash, now)
+            .map_err(ApiError::store)?
+            .is_some()
+        {
+            return Err(ApiError::conflict(
+                "merge_already_pending",
+                "a pending merge request already exists for this worktree",
+            ));
+        }
+        let input = ApprovalInput {
+            mission_id: node.mission_id,
+            run_id: Some(node.run_id),
+            node_id: node.node_id,
+            session_id: None,
+            tool_call_id: ToolCallId::new(),
+            tool_name: "git.merge".to_owned(),
+            tool_version: 1,
+            request_hash,
+            arguments_preview,
+            policy_version: "review/v1".to_owned(),
+            attempt_no: node.attempt_no,
+            lease_token: node.lease_token.clone().unwrap_or_else(LeaseToken::generate),
+            expires_at_ms: now + 600_000,
+        };
+        store.create_approval(&input).map_err(ApiError::store)?
+    };
+
+    Ok(json_response(
+        StatusCode::CREATED,
+        json!({ "approval": approval_json(&approval)? }),
+    ))
 }
 
 pub async fn pause_mission(
@@ -1283,6 +1442,261 @@ fn parse_artifact_id(value: &str) -> Result<ArtifactId, ApiError> {
 fn parse_routine_id(value: &str) -> Result<RoutineId, ApiError> {
     RoutineId::parse(value)
         .map_err(|_| ApiError::bad_request("invalid_id", format!("invalid routine id `{value}`")))
+}
+
+fn workspace_root(state: &AppState) -> Result<&FsPath, ApiError> {
+    state.workspace_root.as_deref().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "worktrees_unavailable",
+            "workspace root is not configured",
+        )
+    })
+}
+
+fn find_worktree(
+    state: &AppState,
+    id: &str,
+) -> Result<(WorktreeManager, hive_workspace::WorktreeHandle), ApiError> {
+    let root = workspace_root(state)?.to_path_buf();
+    let manager = WorktreeManager::new(root);
+    let node_id = parse_node_id(id)?;
+    let handle = manager
+        .find(node_id)
+        .map_err(workspace_error)?
+        .ok_or_else(|| ApiError::not_found("worktree_not_found", format!("worktree {id}")))?;
+    Ok((manager, handle))
+}
+
+fn workspace_error(error: WorkspaceError) -> ApiError {
+    match error {
+        WorkspaceError::PathOutsideBaseDir { path } => ApiError::bad_request(
+            "path_out_of_scope",
+            format!("path escapes the worktree root: {path}"),
+        ),
+        WorkspaceError::ProjectRootAsWorktree(path) => ApiError::bad_request(
+            "path_out_of_scope",
+            format!("refusing to treat `{path}` as a worktree"),
+        ),
+        WorkspaceError::Git { message } => {
+            ApiError::bad_request("worktree_git_error", message)
+        }
+        WorkspaceError::InvalidBase(value) => ApiError::bad_request(
+            "invalid_base",
+            format!("cannot resolve base revision `{value}`"),
+        ),
+        other => ApiError::internal(other.to_string()),
+    }
+}
+
+fn truncate_diff_patch(patch: &str) -> (String, bool) {
+    const DIFF_PATCH_LIMIT: usize = 64 * 1024;
+    if patch.len() <= DIFF_PATCH_LIMIT {
+        return (patch.to_owned(), false);
+    }
+    let end = patch.floor_char_boundary(DIFF_PATCH_LIMIT);
+    (patch[..end].to_owned(), true)
+}
+
+fn merge_request_hash(worktree_id: &str, branch: &str, base_revision: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in format!("git.merge\0{worktree_id}\0{branch}\0{base_revision}").bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn is_diffable_tool(tool_name: &str) -> bool {
+    tool_name == "fs.write" || tool_name.starts_with("git.")
+}
+
+fn approval_diff(
+    state: &AppState,
+    approval: &ApprovalRecord,
+    arguments: Option<&str>,
+) -> Result<Value, ApiError> {
+    if !is_diffable_tool(&approval.tool_name) {
+        return Ok(Value::Null);
+    }
+    let Some(root) = state.workspace_root.as_deref() else {
+        return Ok(Value::Null);
+    };
+    let arguments = arguments
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .or_else(|| serde_json::from_str::<Value>(&approval.arguments_preview).ok());
+    match approval.tool_name.as_str() {
+        "fs.write" => Ok(fs_write_diff(root, arguments.as_ref())),
+        name if name.starts_with("git.") => Ok(worktree_approval_diff(root, arguments.as_ref())),
+        _ => Ok(Value::Null),
+    }
+}
+
+fn worktree_approval_diff(root: &FsPath, arguments: Option<&Value>) -> Value {
+    let Some(arguments) = arguments else {
+        return Value::Null;
+    };
+    let Some(worktree_id) = arguments.get("worktree_id").and_then(Value::as_str) else {
+        return Value::Null;
+    };
+    let Ok(node_id) = NodeId::parse(worktree_id) else {
+        return Value::Null;
+    };
+    let manager = WorktreeManager::new(root.to_path_buf());
+    let Ok(Some(handle)) = manager.find(node_id) else {
+        return Value::Null;
+    };
+    let base = arguments
+        .get("base_revision")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| manager.base_revision(&handle).ok());
+    let Some(base) = base else {
+        return Value::Null;
+    };
+    match manager.diff(&handle, &base, None) {
+        Ok(diff) => json!({
+            "path": diff.path,
+            "base": diff.base,
+            "patch": truncate_diff_patch(&diff.patch).0,
+            "stats": {
+                "additions": diff.additions,
+                "deletions": diff.deletions,
+            },
+        }),
+        Err(_) => Value::Null,
+    }
+}
+
+fn fs_write_diff(root: &FsPath, arguments: Option<&Value>) -> Value {
+    let Some(arguments) = arguments else {
+        return Value::Null;
+    };
+    let Some(path) = arguments.get("path").and_then(Value::as_str) else {
+        return Value::Null;
+    };
+    let Some(content) = arguments.get("content").and_then(Value::as_str) else {
+        return Value::Null;
+    };
+    if hive_workspace::resolve_relative(root, FsPath::new(path)).is_err() {
+        return Value::Null;
+    }
+    let old = std::fs::read_to_string(root.join(path)).unwrap_or_default();
+    let old_lines = split_lines(&old);
+    let new_lines = split_lines(content);
+    let ops = lcs_ops(&old_lines, &new_lines);
+    let additions = ops
+        .iter()
+        .filter(|op| **op == DiffOp::Insert)
+        .count();
+    let deletions = ops
+        .iter()
+        .filter(|op| **op == DiffOp::Delete)
+        .count();
+    let patch = build_unified_patch(path, &old_lines, &new_lines, &ops);
+    json!({
+        "path": path,
+        "base": "",
+        "patch": patch,
+        "stats": {
+            "additions": additions,
+            "deletions": deletions,
+        },
+    })
+}
+
+fn split_lines(text: &str) -> Vec<String> {
+    text.lines().map(str::to_owned).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiffOp {
+    Equal,
+    Delete,
+    Insert,
+}
+
+fn lcs_ops(old: &[String], new: &[String]) -> Vec<DiffOp> {
+    let n = old.len();
+    let m = new.len();
+    if n == 0 && m == 0 {
+        return Vec::new();
+    }
+    if n.saturating_mul(m) > 1_000_000 {
+        let mut ops = Vec::with_capacity(n + m);
+        ops.extend(std::iter::repeat(DiffOp::Delete).take(n));
+        ops.extend(std::iter::repeat(DiffOp::Insert).take(m));
+        return ops;
+    }
+    let mut table = vec![vec![0_usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            table[i][j] = if old[i] == new[j] {
+                table[i + 1][j + 1] + 1
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
+        }
+    }
+    let mut ops = Vec::with_capacity(n + m);
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if old[i] == new[j] {
+            ops.push(DiffOp::Equal);
+            i += 1;
+            j += 1;
+        } else if table[i + 1][j] >= table[i][j + 1] {
+            ops.push(DiffOp::Delete);
+            i += 1;
+        } else {
+            ops.push(DiffOp::Insert);
+            j += 1;
+        }
+    }
+    while i < n {
+        ops.push(DiffOp::Delete);
+        i += 1;
+    }
+    while j < m {
+        ops.push(DiffOp::Insert);
+        j += 1;
+    }
+    ops
+}
+
+fn build_unified_patch(path: &str, old: &[String], new: &[String], ops: &[DiffOp]) -> String {
+    let additions = ops.iter().filter(|op| **op == DiffOp::Insert).count();
+    let deletions = ops.iter().filter(|op| **op == DiffOp::Delete).count();
+    if additions == 0 && deletions == 0 {
+        return String::new();
+    }
+    let old_count = deletions + ops.iter().filter(|op| **op == DiffOp::Equal).count();
+    let new_count = additions + ops.iter().filter(|op| **op == DiffOp::Equal).count();
+    let mut patch = format!("--- a/{path}\n+++ b/{path}\n@@ -1,{old_count} +1,{new_count} @@\n");
+    let (mut old_i, mut new_i) = (0_usize, 0_usize);
+    for op in ops {
+        match op {
+            DiffOp::Equal => {
+                patch.push(' ');
+                patch.push_str(&old[old_i]);
+                old_i += 1;
+                new_i += 1;
+            }
+            DiffOp::Delete => {
+                patch.push('-');
+                patch.push_str(&old[old_i]);
+                old_i += 1;
+            }
+            DiffOp::Insert => {
+                patch.push('+');
+                patch.push_str(&new[new_i]);
+                new_i += 1;
+            }
+        }
+        patch.push('\n');
+    }
+    patch
 }
 
 fn mission_event(mission_id: MissionId, kind: EventKind, payload: Value) -> EventInput {

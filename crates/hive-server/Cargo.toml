@@ -21,6 +21,7 @@ hive-runtime = { path = "../hive-runtime" }
 hive-agent = { path = "../hive-agent" }
 hive-planner = { path = "../hive-planner" }
 hive-tools = { path = "../hive-tools" }
+hive-workspace = { path = "../hive-workspace" }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
