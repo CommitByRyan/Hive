@@ -135,7 +135,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | B02 实时流/控制面 | `01a21121-8c26-7991-9e9e-f2248fad439e` | `auto/deepseek-v4-pro` xhigh | `hive-llm`/`hive-agent`/`hive-runtime`/`hive-server`；agent.delta + pause/resume/cancel/retry/abort + approval 完整参数；ADR 0008 | worktree `58ab347` → main `8bb339f` | done, merged |
 | B03 Tauri 后端集成 | `01a211cd-9df8-7dc3-84ff-e482c6651c6a` | `auto/deepseek-v4.1-flash` high | `hive-config`（仅 `HIVE_PORT=0`）、`hive-server`（origin/CORS/token/ready/shutdown）、ADR 0009 | worktree `91bf16e`+`5ed7dfe` → main `21f3679`/`378dce8` | done, merged |
 | B05D Server 运行时设计 | `01a211e1-0d30-7f71-ba2e-3d525c1b2ae0` | `auto/deepseek-v4-pro` xhigh（生成）；H00 收口用 HungerG max | 只写 `docs/design/B05-server-runtime.md`；不写代码、不跑 cargo | worktree `a25d` `f6b9f1a` → main `3527692`；H00 `09800eb`；ADR 0010 | done, design accepted |
-| B06 模型策略与真实目录 | — | `qoder-cn/hmodel` max | `ModelCatalog` 真实加载、`ChatRequest/AgentSpec/NodeSpec` effort、目录校验；不改 schema | — | registered，B05 前置 |
+| B06 模型策略与真实目录 | `01a21292-01dc-7a10-9460-545f221ad338` | `qoder-cn/hmodel` max | `ModelCatalog` 真实加载、`ChatRequest/AgentSpec/NodeSpec` effort、目录校验；不改 schema | worktree `37c6`，基线 `83a0068` | active，B05 前置 |
 | B05 Server 执行运行时 | — | `qoder-cn/hmodel` max | `hive-server` 驱动 executor/runner、planner、`delta_tx` 生产者；等 B06 合并后给 prompt | — | registered，blocked by B06 |
 | F01 Tauri 壳（W1） | — | `auto/glm-5.3` high | `desktop/` 窗口/IPC 桩/sidecar 骨架 | — | blocked-on-user（npm/MSVC 授权前不创建） |
 
@@ -143,6 +143,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 - B02 worktree：`C:\Users\24096\.codex\worktrees\7492\Hive`（detached HEAD，基线 `67cf970`）。
 - B03 worktree：`C:\Users\24096\.codex\worktrees\7a68\Hive`（detached HEAD，基线 `26c9b86`，已交付）。
 - B05D worktree：`C:\Users\24096\.codex\worktrees\a25d\Hive`（detached HEAD，基线 `9df0944`；只写设计文档）。
+- B06 worktree：`C:\Users\24096\.codex\worktrees\37c6\Hive`（detached HEAD，基线 `83a0068`）。
 - W0 派发基线 commit：`5efd2bd`（docs/desktop 白板与编排手册）。
 - W0 合并后 main：`f42e9b3`；`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored（hive-llm Magpie smoke）。
 - B02 合并后 main：`8bb339f`；`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。
