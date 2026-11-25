@@ -31,6 +31,7 @@ pub struct AppState {
     pub mode: String,
     pub host: String,
     pub port: u16,
+    token: Option<Arc<str>>,
 }
 
 impl AppState {
@@ -51,6 +52,7 @@ impl AppState {
             mode,
             host,
             port,
+            token: None,
         };
         state.refresh_latest_seq();
         global_metrics().set_approval_pending(0);
@@ -58,11 +60,28 @@ impl AppState {
         state
     }
 
+    /// Configure the bearer token required for `/api/*` requests.
+    ///
+    /// An empty value disables token auth, preserving the loopback-only
+    /// behaviour used by the console and existing tests.
+    pub fn with_token(mut self, token: Option<String>) -> Self {
+        self.token = token
+            .filter(|value| !value.is_empty())
+            .map(Arc::<str>::from);
+        self
+    }
+
+    pub(crate) fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
     pub fn authentication_required(&self) -> bool {
-        self.host
-            .parse::<IpAddr>()
-            .map(|ip| !ip.is_loopback())
-            .unwrap_or(true)
+        self.token.is_some()
+            || self
+                .host
+                .parse::<IpAddr>()
+                .map(|ip| !ip.is_loopback())
+                .unwrap_or(true)
     }
 
     pub fn bind_addr(&self) -> String {
@@ -178,6 +197,7 @@ impl Clone for AppState {
             mode: self.mode.clone(),
             host: self.host.clone(),
             port: self.port,
+            token: self.token.clone(),
         }
     }
 }
@@ -218,5 +238,19 @@ mod tests {
         let shutdown = state.shutdown.clone();
         drop(state);
         assert!(shutdown.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn token_configuration_requires_authentication() {
+        let state = state();
+        assert!(!state.authentication_required());
+
+        let state = state.with_token(Some("secret-token".to_owned()));
+        assert!(state.authentication_required());
+        assert_eq!(state.token(), Some("secret-token"));
+
+        let state = state.with_token(Some(String::new()));
+        assert!(!state.authentication_required());
+        assert_eq!(state.token(), None);
     }
 }

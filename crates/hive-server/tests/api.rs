@@ -100,6 +100,27 @@ fn delete(uri: &str) -> Request<Body> {
         .unwrap()
 }
 
+fn app_with_token(token: &str) -> Router {
+    let store = Store::open_in_memory().expect("store");
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    )
+    .with_token(Some(token.to_owned()));
+    build_router(state)
+}
+
+fn authorized(mut request: Request<Body>, token: &str) -> Request<Body> {
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        header::HeaderValue::from_str(&format!("Bearer {token}")).expect("authorization header"),
+    );
+    request
+}
+
 #[tokio::test]
 async fn health_reports_schema_version_without_secrets() {
     let response = app().oneshot(get("/api/health")).await.unwrap();
@@ -455,6 +476,111 @@ async fn malicious_origin_is_rejected() {
             "origin_forbidden"
         );
     }
+}
+
+#[tokio::test]
+async fn tauri_origins_are_allowed() {
+    for origin in [
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "http://127.0.0.1:8765",
+        "http://localhost:8765",
+    ] {
+        let request = Request::builder()
+            .uri("/api/health")
+            .header(header::ORIGIN, origin)
+            .body(Body::empty())
+            .unwrap();
+        let response = app().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "origin {origin}");
+    }
+}
+
+#[tokio::test]
+async fn bearer_token_is_required_for_api_and_never_echoed() {
+    let token = "desktop-test-token";
+    let app = app_with_token(token);
+
+    let missing = app.clone().oneshot(get("/api/state")).await.unwrap();
+    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(json_body(missing).await["error"]["code"], "unauthorized");
+
+    let wrong = app
+        .clone()
+        .oneshot(authorized(get("/api/state"), "wrong-token"))
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+    let allowed = app
+        .clone()
+        .oneshot(authorized(get("/api/state"), token))
+        .await
+        .unwrap();
+    assert_eq!(allowed.status(), StatusCode::OK);
+    let body = json_body(allowed).await;
+    assert_eq!(body["config"]["authentication_required"], true);
+    assert!(!body.to_string().contains(token));
+
+    let health = app
+        .oneshot(authorized(get("/api/health"), token))
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+    let body = json_body(health).await;
+    assert_eq!(body["authentication_required"], true);
+    assert!(!body.to_string().contains(token));
+}
+
+#[tokio::test]
+async fn health_probes_are_exempt_but_summary_requires_token() {
+    let app = app_with_token("probe-token");
+
+    let summary = app.clone().oneshot(get("/api/health")).await.unwrap();
+    assert_eq!(summary.status(), StatusCode::UNAUTHORIZED);
+
+    for path in ["/api/health/live", "/api/health/ready"] {
+        let response = app.clone().oneshot(get(path)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "path {path}");
+    }
+}
+
+#[tokio::test]
+async fn write_endpoints_never_bypass_token() {
+    let app = app_with_token("write-token");
+    let body = json!({ "goal": "do the thing" });
+
+    let missing = app
+        .clone()
+        .oneshot(post_json("/api/missions", body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+
+    let wrong = app
+        .clone()
+        .oneshot(authorized(
+            post_json("/api/missions", body.clone()),
+            "wrong-token",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+    let created = app
+        .oneshot(authorized(post_json("/api/missions", body), "write-token"))
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn unconfigured_token_keeps_existing_local_behavior() {
+    let response = app().oneshot(get("/api/state")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["config"]["authentication_required"], false);
 }
 
 #[tokio::test]

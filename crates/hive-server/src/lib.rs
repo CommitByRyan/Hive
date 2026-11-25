@@ -92,6 +92,18 @@ async fn api_guard(State(state): State<AppState>, request: Request<Body>, next: 
         }
     }
 
+    if !is_health_probe(request.uri().path()) {
+        if let Some(expected) = state.token() {
+            if !bearer_token_matches(request.headers().get(header::AUTHORIZATION), expected) {
+                return json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "unauthorized",
+                    "missing or invalid bearer token",
+                );
+            }
+        }
+    }
+
     if is_write(request.method()) {
         if let Some(content_length) = request.headers().get(header::CONTENT_LENGTH) {
             if let Ok(length) = content_length.to_str().unwrap_or("0").parse::<usize>() {
@@ -138,6 +150,10 @@ fn is_json_content_type(value: Option<&HeaderValue>) -> bool {
 }
 
 fn origin_allowed(origin: &HeaderValue, state: &AppState) -> bool {
+    origin_matches(origin, state.port)
+}
+
+fn origin_matches(origin: &HeaderValue, expected_port: u16) -> bool {
     let Ok(origin) = origin.to_str() else {
         return false;
     };
@@ -147,20 +163,56 @@ fn origin_allowed(origin: &HeaderValue, state: &AppState) -> bool {
     let Some(scheme) = uri.scheme_str() else {
         return false;
     };
-    if !matches!(scheme, "http" | "https") {
-        return false;
-    }
     let Some(host) = uri.host() else {
         return false;
     };
-    if !matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]") {
+    let host_allowed = match scheme {
+        "tauri" => host == "localhost",
+        "http" | "https" => matches!(
+            host,
+            "127.0.0.1" | "localhost" | "::1" | "[::1]" | "tauri.localhost"
+        ),
+        _ => false,
+    };
+    if !host_allowed {
         return false;
     }
     if let Some(port) = uri.port_u16() {
-        port == state.port
+        port == expected_port
     } else {
         true
     }
+}
+
+fn is_health_probe(path: &str) -> bool {
+    matches!(
+        path,
+        "/health/live" | "/health/ready" | "/api/health/live" | "/api/health/ready"
+    )
+}
+
+fn bearer_token_matches(header: Option<&HeaderValue>, expected: &str) -> bool {
+    let Some(value) = header.and_then(|value| value.to_str().ok()) else {
+        return false;
+    };
+    let Some((scheme, token)) = value.split_once(' ') else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return false;
+    }
+    constant_time_eq(token.trim().as_bytes(), expected.as_bytes())
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0_u8;
+    for (left_byte, right_byte) in left.iter().zip(right) {
+        difference |= *left_byte ^ *right_byte;
+    }
+    difference == 0
 }
 
 fn json_error(status: StatusCode, code: &'static str, message: &str) -> Response {
@@ -185,4 +237,75 @@ pub fn json_response(status: StatusCode, body: Value) -> Response {
         .header("x-content-type-options", "nosniff")
         .body(Body::from(bytes))
         .expect("valid response")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_accepts_tauri_and_loopback_hosts() {
+        for origin in [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+            "http://127.0.0.1",
+            "https://localhost",
+            "http://localhost:8765",
+            "http://[::1]:8765",
+        ] {
+            assert!(
+                origin_matches(&HeaderValue::from_static(origin), 8765),
+                "{origin} should be allowed"
+            );
+        }
+    }
+
+    #[test]
+    fn origin_rejects_unknown_schemes_hosts_and_ports() {
+        for origin in [
+            "https://evil.example",
+            "http://tauri.localhost.evil",
+            "tauri://evil",
+            "tauri://localhost.evil",
+            "file://localhost",
+            "http://127.0.0.1:9999",
+            "http://localhost:9999",
+            "not a uri",
+        ] {
+            assert!(
+                !origin_matches(&HeaderValue::from_static(origin), 8765),
+                "{origin} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn bearer_matching_is_exact_and_scheme_insensitive() {
+        let bearer = HeaderValue::from_static("Bearer s3cret");
+        let lower = HeaderValue::from_static("bearer s3cret");
+        let basic = HeaderValue::from_static("Basic s3cret");
+        let wrong = HeaderValue::from_static("Bearer other");
+
+        assert!(bearer_token_matches(Some(&bearer), "s3cret"));
+        assert!(bearer_token_matches(Some(&lower), "s3cret"));
+        assert!(!bearer_token_matches(Some(&basic), "s3cret"));
+        assert!(!bearer_token_matches(Some(&wrong), "s3cret"));
+        assert!(!bearer_token_matches(None, "s3cret"));
+    }
+
+    #[test]
+    fn health_probe_paths_are_limited_to_live_and_ready() {
+        for path in [
+            "/health/live",
+            "/health/ready",
+            "/api/health/live",
+            "/api/health/ready",
+        ] {
+            assert!(is_health_probe(path), "{path}");
+        }
+        for path in ["/health", "/api/health", "/api/state", "/api/health/live/x"] {
+            assert!(!is_health_probe(path), "{path}");
+        }
+    }
 }

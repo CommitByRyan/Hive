@@ -1,5 +1,8 @@
 use std::fs;
+use std::future::{Future, IntoFuture};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hive_config::Config;
 use hive_llm::ModelCatalog;
@@ -60,12 +63,10 @@ async fn main() {
     let mode = config.mode().to_string();
     let host = config.host().to_owned();
     let port = config.port();
-    let state = AppState::new(store, ModelCatalog::new(), mode, host.clone(), port);
-    state.start_tick_loop(TICK_PERIOD);
-    if let Some(policy) = retention_policy {
-        state.start_retention_loop(RETENTION_PERIOD, policy);
-    }
-    let bind_addr = state.bind_addr();
+    let token = std::env::var("HIVE_TOKEN")
+        .ok()
+        .filter(|value| !value.is_empty());
+    let bind_addr = format!("{host}:{port}");
     let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
         Ok(listener) => listener,
         Err(error) => {
@@ -73,13 +74,78 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    let actual_port = match listener.local_addr() {
+        Ok(addr) => addr.port(),
+        Err(error) => {
+            eprintln!("failed to read bound address for {bind_addr}: {error}");
+            std::process::exit(1);
+        }
+    };
+
+    let state = AppState::new(store, ModelCatalog::new(), mode, host.clone(), actual_port)
+        .with_token(token);
+    state.start_tick_loop(TICK_PERIOD);
+    if let Some(policy) = retention_policy {
+        state.start_retention_loop(RETENTION_PERIOD, policy);
+    }
 
     let app = build_router(state);
-    eprintln!("hive-server listening on http://{bind_addr}");
-    if let Err(error) = axum::serve(listener, app).await {
+    println!("{}", ready_line(&host, actual_port));
+    let _ = std::io::stdout().flush();
+    eprintln!("hive-server listening on http://{host}:{actual_port}");
+    if let Err(error) = serve_until_shutdown(listener, app).await {
         eprintln!("server error: {error}");
         std::process::exit(1);
     }
+    eprintln!("hive-server stopped");
+}
+
+async fn serve_until_shutdown(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+) -> std::io::Result<()> {
+    serve_with_shutdown(listener, app, shutdown_signal()).await
+}
+
+async fn serve_with_shutdown<F>(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    shutdown: F,
+) -> std::io::Result<()>
+where
+    F: Future<Output = ()>,
+{
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        let _ = shutdown_rx.await;
+    });
+    let server = server.into_future();
+    tokio::pin!(server);
+    tokio::pin!(shutdown);
+    tokio::select! {
+        result = &mut server => result,
+        _ = &mut shutdown => {
+            eprintln!("shutdown signal received; draining connections");
+            let _ = shutdown_tx.send(());
+            match tokio::time::timeout(Duration::from_secs(5), &mut server).await {
+                Ok(result) => result,
+                Err(_) => {
+                    eprintln!("graceful shutdown timed out; exiting");
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+async fn shutdown_signal() {
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        eprintln!("failed to listen for Ctrl-C: {error}");
+    }
+}
+
+fn ready_line(host: &str, port: u16) -> String {
+    format!("HIVE_READY host={host} port={port}")
 }
 
 fn prepare_database(data_dir: &Path) -> Result<PathBuf, String> {
@@ -257,5 +323,47 @@ mod tests {
 
         prepare_database(data_dir).expect("prepare");
         assert!(!data_dir.join("backups").exists());
+    }
+
+    #[tokio::test]
+    async fn zero_port_binds_ephemeral_and_ready_line_reports_actual_port() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral port");
+        let port = listener.local_addr().expect("bound address").port();
+        assert_ne!(port, 0);
+
+        let line = ready_line("127.0.0.1", port);
+        assert_eq!(line, format!("HIVE_READY host=127.0.0.1 port={port}"));
+        assert_eq!(line.lines().count(), 1);
+        assert!(!line.contains("token"));
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_returns_when_signal_fires() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral port");
+        let port = listener.local_addr().expect("bound address").port();
+        let state = AppState::new(
+            Store::open_in_memory().expect("store"),
+            ModelCatalog::new(),
+            "demo".to_owned(),
+            "127.0.0.1".to_owned(),
+            port,
+        );
+        let app = build_router(state);
+        let (signal, wait) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve_with_shutdown(listener, app, async move {
+            let _ = wait.await;
+        }));
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        signal.send(()).expect("send shutdown signal");
+        let result = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("server exits after shutdown")
+            .expect("server task joins");
+        assert!(result.is_ok());
     }
 }

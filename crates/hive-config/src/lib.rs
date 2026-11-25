@@ -509,8 +509,7 @@ fn parse_port(value: &str) -> Result<u16, HiveError> {
     value
         .parse::<u16>()
         .ok()
-        .filter(|port| *port != 0)
-        .ok_or_else(|| invalid_config("HIVE_PORT", "value must be an integer from 1 to 65535"))
+        .ok_or_else(|| invalid_config("HIVE_PORT", "value must be an integer from 0 to 65535"))
 }
 
 fn parse_max_parallel(value: &str) -> Result<usize, HiveError> {
@@ -679,7 +678,7 @@ mod tests {
 
     #[test]
     fn invalid_port_and_parallel_values_are_rejected() {
-        for value in ["", "0", "65536", "abc"] {
+        for value in ["", "65536", "abc"] {
             let error = load(&[("HIVE_PORT", value)]).unwrap_err();
             assert!(matches!(
                 error,
@@ -699,6 +698,12 @@ mod tests {
                 }
             ));
         }
+    }
+
+    #[test]
+    fn port_zero_selects_an_ephemeral_port() {
+        assert_eq!(load(&[("HIVE_PORT", "0")]).unwrap().port(), 0);
+        assert_eq!(load(&[("HIVE_PORT", "65535")]).unwrap().port(), 65535);
     }
 
     #[test]
