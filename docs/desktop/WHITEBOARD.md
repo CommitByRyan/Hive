@@ -96,6 +96,7 @@ B01+B02+B03+B04 ──> A01
 
 ## 7. 模型路由
 
+- 总编排副对话（H00-D）自 2026-11-25 起改用 `auto/deepseek-v4.1-flash` high 做轻量盯盘；B02 保持 `auto/deepseek-v4-pro` xhigh，不因副对话换模而降配或中途换模。
 - 契约/深水区：`auto/deepseek-v4-pro`（xhigh/high）
 - 工具型实现/壳/打包：`auto/deepseek-v4.1-flash` high
 - 长 UI/设计系统：`auto/glm-5.3` high；复杂策略用 max
