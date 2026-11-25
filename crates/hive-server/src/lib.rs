@@ -5,7 +5,7 @@ mod state;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -18,6 +18,10 @@ pub use state::{AppState, RETENTION_PERIOD, TICK_PERIOD};
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_URI_BYTES: usize = 2 * 1024;
 pub const SSE_QUEUE_CAPACITY: usize = 256;
+
+const CORS_ALLOW_METHODS: &str = "GET, POST, DELETE, OPTIONS";
+const CORS_ALLOW_HEADERS: &str = "Authorization, Content-Type, Last-Event-ID";
+const CORS_MAX_AGE_SECONDS: &str = "600";
 
 pub fn build_router(state: AppState) -> Router {
     let api = Router::new()
@@ -82,7 +86,8 @@ async fn api_guard(State(state): State<AppState>, request: Request<Body>, next: 
         );
     }
 
-    if let Some(origin) = request.headers().get(header::ORIGIN) {
+    let origin = request.headers().get(header::ORIGIN).cloned();
+    if let Some(origin) = origin.as_ref() {
         if !origin_allowed(origin, &state) {
             return json_error(
                 StatusCode::FORBIDDEN,
@@ -92,13 +97,24 @@ async fn api_guard(State(state): State<AppState>, request: Request<Body>, next: 
         }
     }
 
+    // CORS preflight never carries Authorization. Handle it before the token
+    // check so a valid Tauri origin can complete the browser preflight.
+    if matches!(request.method(), &Method::OPTIONS) {
+        if let Some(origin) = origin.as_ref() {
+            return preflight_response(origin);
+        }
+    }
+
     if !is_health_probe(request.uri().path()) {
         if let Some(expected) = state.token() {
             if !bearer_token_matches(request.headers().get(header::AUTHORIZATION), expected) {
-                return json_error(
-                    StatusCode::UNAUTHORIZED,
-                    "unauthorized",
-                    "missing or invalid bearer token",
+                return with_cors(
+                    json_error(
+                        StatusCode::UNAUTHORIZED,
+                        "unauthorized",
+                        "missing or invalid bearer token",
+                    ),
+                    origin.as_ref(),
                 );
             }
         }
@@ -108,19 +124,25 @@ async fn api_guard(State(state): State<AppState>, request: Request<Body>, next: 
         if let Some(content_length) = request.headers().get(header::CONTENT_LENGTH) {
             if let Ok(length) = content_length.to_str().unwrap_or("0").parse::<usize>() {
                 if length > MAX_BODY_BYTES {
-                    return json_error(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "payload_too_large",
-                        "request body exceeds 64 KiB",
+                    return with_cors(
+                        json_error(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "payload_too_large",
+                            "request body exceeds 64 KiB",
+                        ),
+                        origin.as_ref(),
                     );
                 }
             }
         }
         if !is_json_content_type(request.headers().get(header::CONTENT_TYPE)) {
-            return json_error(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "unsupported_media_type",
-                "write requests must use application/json",
+            return with_cors(
+                json_error(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "unsupported_media_type",
+                    "write requests must use application/json",
+                ),
+                origin.as_ref(),
             );
         }
     }
@@ -130,6 +152,9 @@ async fn api_guard(State(state): State<AppState>, request: Request<Body>, next: 
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
     );
+    if let Some(origin) = origin.as_ref() {
+        apply_cors_headers(response.headers_mut(), origin);
+    }
     response
 }
 
@@ -189,6 +214,39 @@ fn is_health_probe(path: &str) -> bool {
         path,
         "/health/live" | "/health/ready" | "/api/health/live" | "/api/health/ready"
     )
+}
+
+fn preflight_response(origin: &HeaderValue) -> Response {
+    let mut response = Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .body(Body::empty())
+        .expect("valid preflight response");
+    apply_cors_headers(response.headers_mut(), origin);
+    response
+}
+
+fn with_cors(mut response: Response, origin: Option<&HeaderValue>) -> Response {
+    if let Some(origin) = origin {
+        apply_cors_headers(response.headers_mut(), origin);
+    }
+    response
+}
+
+fn apply_cors_headers(headers: &mut HeaderMap, origin: &HeaderValue) {
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static(CORS_ALLOW_METHODS),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static(CORS_ALLOW_HEADERS),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static(CORS_MAX_AGE_SECONDS),
+    );
 }
 
 fn bearer_token_matches(header: Option<&HeaderValue>, expected: &str) -> bool {

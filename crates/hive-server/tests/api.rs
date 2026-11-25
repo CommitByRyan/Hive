@@ -121,6 +121,55 @@ fn authorized(mut request: Request<Body>, token: &str) -> Request<Body> {
     request
 }
 
+fn with_origin(mut request: Request<Body>, origin: &str) -> Request<Body> {
+    request.headers_mut().insert(
+        header::ORIGIN,
+        header::HeaderValue::from_str(origin).expect("origin header"),
+    );
+    request
+}
+
+fn preflight(uri: &str, origin: &str, request_method: &str) -> Request<Body> {
+    Request::builder()
+        .method("OPTIONS")
+        .uri(uri)
+        .header(header::ORIGIN, origin)
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, request_method)
+        .header(
+            header::ACCESS_CONTROL_REQUEST_HEADERS,
+            "authorization,content-type,last-event-id",
+        )
+        .body(Body::empty())
+        .unwrap()
+}
+
+fn header_text(response: &axum::response::Response, name: header::HeaderName) -> String {
+    response
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn assert_cors(response: &axum::response::Response, origin: &str) {
+    assert_eq!(
+        header_text(response, header::ACCESS_CONTROL_ALLOW_ORIGIN),
+        origin
+    );
+    assert_eq!(header_text(response, header::VARY), "Origin");
+    assert_eq!(
+        header_text(response, header::ACCESS_CONTROL_ALLOW_METHODS),
+        "GET, POST, DELETE, OPTIONS"
+    );
+    assert_eq!(
+        header_text(response, header::ACCESS_CONTROL_ALLOW_HEADERS),
+        "Authorization, Content-Type, Last-Event-ID"
+    );
+    assert_eq!(header_text(response, header::ACCESS_CONTROL_MAX_AGE), "600");
+    assert!(header_text(response, header::ACCESS_CONTROL_ALLOW_CREDENTIALS).is_empty());
+}
+
 #[tokio::test]
 async fn health_reports_schema_version_without_secrets() {
     let response = app().oneshot(get("/api/health")).await.unwrap();
@@ -495,6 +544,89 @@ async fn tauri_origins_are_allowed() {
         let response = app().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK, "origin {origin}");
     }
+}
+
+#[tokio::test]
+async fn cors_preflight_for_allowed_origins_is_204_without_token() {
+    let app = app_with_token("cors-token");
+    for origin in ["tauri://localhost", "http://tauri.localhost"] {
+        for (uri, method) in [
+            ("/api/state", "GET"),
+            ("/api/missions", "POST"),
+            ("/api/routines/example", "DELETE"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(preflight(uri, origin, method))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NO_CONTENT, "{origin} {uri}");
+            assert_cors(&response, origin);
+        }
+    }
+}
+
+#[tokio::test]
+async fn cors_preflight_rejects_unknown_origin() {
+    let response = app()
+        .oneshot(preflight("/api/state", "https://evil.example", "GET"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "origin_forbidden"
+    );
+}
+
+#[tokio::test]
+async fn token_get_and_post_with_tauri_origin_include_cors() {
+    let token = "cors-token";
+    let origin = "http://tauri.localhost";
+    let app = app_with_token(token);
+
+    let get_response = app
+        .clone()
+        .oneshot(with_origin(authorized(get("/api/state"), token), origin))
+        .await
+        .unwrap();
+    assert_eq!(get_response.status(), StatusCode::OK);
+    assert_cors(&get_response, origin);
+
+    let post_response = app
+        .oneshot(with_origin(
+            authorized(post_json("/api/missions", json!({"goal": "cors"})), token),
+            origin,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(post_response.status(), StatusCode::CREATED);
+    assert_cors(&post_response, origin);
+}
+
+#[tokio::test]
+async fn unauthorized_response_keeps_cors_headers() {
+    let origin = "tauri://localhost";
+    let response = app_with_token("cors-token")
+        .oneshot(with_origin(get("/api/state"), origin))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_cors(&response, origin);
+}
+
+#[tokio::test]
+async fn sse_response_includes_cors_headers() {
+    let origin = "tauri://localhost";
+    let request = Request::builder()
+        .uri("/api/events?after_seq=0")
+        .header(header::ACCEPT, "text/event-stream")
+        .body(Body::empty())
+        .unwrap();
+    let response = app().oneshot(with_origin(request, origin)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(header_text(&response, header::CONTENT_TYPE).starts_with("text/event-stream"));
+    assert_cors(&response, origin);
 }
 
 #[tokio::test]

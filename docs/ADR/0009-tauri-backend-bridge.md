@@ -59,11 +59,27 @@ server 实际监听端口；无显式端口直接通过。
 - 最多等待 5 秒让在途连接结束；超时则退出进程，避免长连接 SSE 阻塞关闭。
 - `AppState::Drop` 的 shutdown 标志继续负责停止 tick/retention/event bridge 后台循环。
 
+### D5 CORS 与 OPTIONS 预检
+
+- 只对 `origin_allowed` 放行的 origin 回显 `Access-Control-Allow-Origin`，禁止 `*`；
+  不发送 `Access-Control-Allow-Credentials`。
+- 白名单 origin 的 `OPTIONS` 预检在 token 校验之前处理，直接返回 204，不要求
+  `Authorization`；非白名单 origin 仍返回 403 `origin_forbidden`。
+- 实际 GET/POST/DELETE 与 SSE 响应都要补 CORS 头，包括 401/413/415 等中间件提前返回的
+  错误响应，避免 token/体积/内容类型检查把 CORS 头吃掉。
+- 固定头值：methods 为 `GET, POST, DELETE, OPTIONS`；headers 为
+  `Authorization, Content-Type, Last-Event-ID`；`Access-Control-Max-Age: 600`；
+  `Vary: Origin`。
+- 边界：CORS 只解决浏览器同源策略，不等于鉴权；预检不执行任何业务，token 仍保护实际 API；
+  不使用 credentials，不扩大到未白名单 origin。
+
 ## 后果
 
 - Tauri WebView 的 origin 不再被 403，桌面可使用一次性 token 访问 API。
 - `HIVE_PORT=0` 适合 sidecar 并发启动；桌面从 stdout 读取实际端口。
 - 未验证项：Windows Job Object / sidecar 进程树回收属于 F01；本 ADR 不实现、不声称验证。
-- 已知风险：本 ADR 只做 origin 放行，不添加 CORS 响应头或预检处理；若前端直接用浏览器
-  `fetch` 跨 origin 访问，仍可能受 CORS 限制，需 F03 联调时确认其 HTTP/IPC 通道。
+- CORS 只回显白名单 origin，不使用 `*` 或 credentials；F03 仍需在真实 WebView 验证
+  `fetch`/SSE 通道。
+- 原生 `EventSource` 不能设置 `Authorization`；F03 若在 token 模式下使用 SSE，需要走
+  `fetch` 流或后续另行约定鉴权方式。
 - 不修改 V1–V7 schema、`docs/PROTOCOL.md`、`docs/desktop/FRONTEND_CONTRACT.md` 或 `desktop/`。
