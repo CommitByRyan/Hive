@@ -109,15 +109,19 @@ B01+B02+B03 ──> A01
 
 ## 9. 活跃工作（W0）
 
-| 对话 | 模型 | 范围 | 状态 |
-|---|---|---|---|
-| F00 前端契约 | `auto/deepseek-v4-pro` xhigh | 只写 `docs/desktop/FRONTEND_CONTRACT.md` | 待创建 |
-| B01 transcript/模型目录 | `auto/deepseek-v4-pro` xhigh | `hive-store` V7 `agent_messages` + transcript 读模型；`hive-server` `GET /api/missions/{id}/transcript` + `GET /api/models`；ADR 0007 | 待创建 |
+| 对话 | threadId | 模型 | 范围 | 状态 |
+|---|---|---|---|---|
+| F00 前端契约 | `01a210fe-7f5d-7a93-9a35-687ac9ac584d` | `auto/deepseek-v4-pro` xhigh | 只写 `docs/desktop/FRONTEND_CONTRACT.md`（main 工作区） | 已创建，进行中 |
+| B01 transcript/模型目录 | `01a210fe-b417-78f3-89c8-3bcdf43e4509` | `auto/deepseek-v4-pro` xhigh | `hive-store` V7 `agent_messages` + transcript 读模型；`hive-server` `GET /api/missions/{id}/transcript` + `GET /api/models`；ADR 0007 | 已创建，进行中 |
+
+- B01 worktree：`C:\Users\24096\.codex\worktrees\dbfe\Hive`（detached HEAD，基线 `5efd2bd`）。
+- W0 派发基线 commit：`5efd2bd`（docs/desktop 白板与编排手册）。
 
 ## 10. 阻塞与决策
 
 | 项 | 影响 | 需谁处理 |
 |---|---|---|
+| B01 依赖 `HIVE_TOOLCHAIN_ROOT` 才找得到被忽略的 `work/` 工具链 | worktree 无 `work/`，裸 cargo 会误用全局工具链 | B01 按 prompt 设置环境变量 |
 | `docs/PROTOCOL.md` §10 需补 V7 `agent_messages` 行 | 契约冻结文件，B01 不写 | H00 在 B01 ADR 后收口 |
 | F00 与 B01 并行时的接口形状 | B01 按本白板 §2 已指定的最小端点实现；F00 补全契约；偏差由 H00-D 收敛 | H00-D |
 | `GET /api/models` 是否暴露 pricing/native_endpoints | 本地控制台元数据；是否脱敏由 F00 契约定 | F00/H00-D |
