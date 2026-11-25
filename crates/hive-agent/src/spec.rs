@@ -12,6 +12,7 @@ pub struct AgentSpec {
     pub tool_allowlist: Vec<String>,
     pub max_turns: u32,
     pub max_tokens: u32,
+    pub reasoning_effort: Option<String>,
     pub workspace_root: Option<PathBuf>,
 }
 
@@ -27,6 +28,7 @@ impl AgentSpec {
             tool_allowlist: Vec::new(),
             max_turns: Self::DEFAULT_MAX_TURNS,
             max_tokens: Self::DEFAULT_MAX_TOKENS,
+            reasoning_effort: None,
             workspace_root: None,
         }
     }
@@ -48,6 +50,11 @@ impl AgentSpec {
 
     pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
         self.max_tokens = max_tokens;
+        self
+    }
+
+    pub fn with_reasoning_effort(mut self, effort: impl Into<String>) -> Self {
+        self.reasoning_effort = Some(effort.into());
         self
     }
 

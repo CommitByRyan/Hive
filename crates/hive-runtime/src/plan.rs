@@ -13,6 +13,8 @@ pub struct NodeSpec {
     pub role: String,
     pub model: String,
     pub objective: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub workspace_root: Option<String>,
 }
@@ -23,12 +25,18 @@ impl NodeSpec {
             role: role.into(),
             model: model.into(),
             objective: String::new(),
+            reasoning_effort: None,
             workspace_root: None,
         }
     }
 
     pub fn with_objective(mut self, objective: impl Into<String>) -> Self {
         self.objective = objective.into();
+        self
+    }
+
+    pub fn with_reasoning_effort(mut self, effort: impl Into<String>) -> Self {
+        self.reasoning_effort = Some(effort.into());
         self
     }
 
@@ -279,6 +287,7 @@ mod tests {
             serde_json::from_str(r#"{"role":"worker","model":"auto/auto","objective":"do it"}"#)
                 .expect("old node spec json");
         assert_eq!(spec.workspace_root, None);
+        assert_eq!(spec.reasoning_effort, None);
     }
 
     #[test]
@@ -287,5 +296,14 @@ mod tests {
         let json = serde_json::to_string(&spec).expect("serialize");
         let decoded: NodeSpec = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(decoded.workspace_root.as_deref(), Some("/tmp/hive/repo"));
+    }
+
+    #[test]
+    fn node_spec_round_trips_reasoning_effort() {
+        let spec = NodeSpec::new("worker", "qoder-cn/hmodel").with_reasoning_effort("max");
+        let json = serde_json::to_string(&spec).expect("serialize");
+        assert!(json.contains("\"reasoning_effort\":\"max\""));
+        let decoded: NodeSpec = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded.reasoning_effort.as_deref(), Some("max"));
     }
 }

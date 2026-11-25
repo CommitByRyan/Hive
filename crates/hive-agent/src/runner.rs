@@ -390,6 +390,9 @@ impl<'a, T: ChatTransport> AgentRunner<'a, T> {
             let streaming = delta_sink.is_some() && self.gateway.transport().supports_streaming();
             let mut request = ChatRequest::new(spec.model.clone(), messages.clone())
                 .with_max_tokens(spec.max_tokens);
+            if let Some(effort) = spec.reasoning_effort.clone() {
+                request = request.with_reasoning_effort(effort);
+            }
             if streaming {
                 request = request.streaming();
             }
@@ -1402,6 +1405,7 @@ mod tests {
             .expect("present");
         assert_eq!(node.state, NodeState::Succeeded);
         assert!(node.lease_token.is_none());
+        assert!(gateway.transport().requests()[0].reasoning_effort.is_none());
 
         let turns = f.store.list_turns(f.session.session_id).expect("turns");
         assert_eq!(turns.len(), 1);
@@ -1422,6 +1426,67 @@ mod tests {
                 .state,
             AgentSessionState::Completed
         );
+    }
+
+    #[test]
+    fn runner_injects_reasoning_effort_into_every_model_request() {
+        let mut fixture = fixture("reasoning-effort");
+        let transport = MockTransport::new(vec![MockResponse::json(
+            200,
+            &completion("the answer", None),
+        )]);
+        let gateway = Gateway::new(transport);
+        let dispatcher = ToolDispatcher::with_default_root(fixture.dir.path()).expect("dispatcher");
+        let token = CancellationToken::new();
+        let with_effort = spec().with_reasoning_effort("max");
+
+        {
+            let mut runner = AgentRunner::new(&mut fixture.store, &dispatcher, &gateway);
+            runner
+                .run_node(
+                    fixture.session.session_id,
+                    fixture.node.node_id,
+                    &with_effort,
+                    &token,
+                )
+                .expect("run");
+        }
+
+        let requests = gateway.transport().requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].reasoning_effort.as_deref(), Some("max"));
+    }
+
+    #[test]
+    fn runner_rejects_unsupported_effort_before_model_io() {
+        let mut fixture = fixture("invalid-reasoning-effort");
+        let catalog = hive_llm::ModelCatalog::from_json_str(
+            r#"{"data":[{"id":"qoder-cn/hmodel","reasoning":true,"reasoning_levels":["low","high","max"]}]}"#,
+        )
+        .expect("catalog");
+        let transport = MockTransport::default();
+        let gateway = Gateway::new(transport).with_model_catalog(catalog);
+        let dispatcher = ToolDispatcher::with_default_root(fixture.dir.path()).expect("dispatcher");
+        let token = CancellationToken::new();
+        let invalid = AgentSpec::new("worker", "qoder-cn/hmodel").with_reasoning_effort("xhigh");
+
+        let error = {
+            let mut runner = AgentRunner::new(&mut fixture.store, &dispatcher, &gateway);
+            runner
+                .run_node(
+                    fixture.session.session_id,
+                    fixture.node.node_id,
+                    &invalid,
+                    &token,
+                )
+                .expect_err("unsupported effort")
+        };
+        assert!(matches!(
+            error,
+            AgentError::Llm(hive_llm::LlmError::UnsupportedReasoningEffort { level, .. })
+            if level == "xhigh"
+        ));
+        assert_eq!(gateway.transport().request_count(), 0);
     }
 
     #[test]

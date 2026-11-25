@@ -37,6 +37,9 @@ impl<T: ChatTransport> AgentRunner<'_, T> {
             .ok_or_else(|| StoreError::NotFound(format!("node {}", node.node_id)))?;
         let mut spec = AgentSpec::new(node.spec.role.clone(), node.spec.model.clone())
             .with_system_prompt(node.spec.objective.clone());
+        if let Some(effort) = node.spec.reasoning_effort.clone() {
+            spec = spec.with_reasoning_effort(effort);
+        }
         if let Some(root) = node.spec.workspace_root.clone() {
             spec = spec.with_workspace_root(root);
         }
@@ -253,7 +256,7 @@ mod tests {
         let plan_node = PlanNode {
             node_id,
             deps: Vec::new(),
-            spec: NodeSpec::new("worker", "mock-model"),
+            spec: NodeSpec::new("worker", "mock-model").with_reasoning_effort("high"),
             retry_budget: 0,
         };
 
@@ -263,6 +266,12 @@ mod tests {
         };
 
         assert!(matches!(outcome, ExecOutcome::Succeeded { .. }));
+        assert_eq!(
+            gateway.transport().requests()[0]
+                .reasoning_effort
+                .as_deref(),
+            Some("high")
+        );
         assert_eq!(
             store
                 .get_node(node_id)
