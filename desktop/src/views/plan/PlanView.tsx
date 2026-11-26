@@ -1,4 +1,5 @@
 import React from "react";
+import { describeError } from "../../data";
 import type { ApprovalSummary, EventEnvelope, Mission, Node, Run } from "../../data";
 import {
   Badge,
@@ -27,6 +28,15 @@ import type { PlanViewStatus } from "./types";
 const RECENT_EVENT_LIMIT = 8;
 const INSPECTOR_EVENT_LIMIT = 12;
 
+function redactPreview(value: string): string {
+  return value
+    .replace(
+      /((?:token|api[_-]?key|secret|password|authorization|cookie)\s*[:=]\s*)(["']?)[^"',}\s]+/gi,
+      "$1$2[redacted]",
+    )
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]");
+}
+
 function metaFromSteps(steps: PlanStepMeta[]): Record<string, PlanNodeMeta> {
   const metadata: Record<string, PlanNodeMeta> = {};
   for (const step of steps) {
@@ -47,7 +57,8 @@ function eventText(event: EventEnvelope): string {
   for (const key of candidates) {
     const value = payload[key];
     if (typeof value === "string" && value.trim()) {
-      return value.length > 160 ? `${value.slice(0, 157)}…` : value;
+      const text = value.length > 160 ? `${value.slice(0, 157)}…` : value;
+      return redactPreview(text);
     }
   }
   return event.node_id ? `node ${event.node_id}` : "mission event";
@@ -102,10 +113,15 @@ function MissionControls({
   mission,
   onControl,
   pendingAction,
+  runAction,
 }: {
   mission: Mission;
   onControl?: PlanControl;
   pendingAction?: string | null;
+  runAction: (
+    action: PlanControlAction,
+    task: (() => void | Promise<unknown>) | undefined,
+  ) => void;
 }) {
   const running = mission.state === "running";
   const paused = mission.state === "paused";
@@ -114,7 +130,12 @@ function MissionControls({
     <Toolbar label="Mission 控制操作">
       <Button
         variant="primary"
-        onClick={() => onControl?.pauseMission(mission.id)}
+        onClick={() =>
+          runAction(
+            "pauseMission",
+            onControl ? () => onControl.pauseMission(mission.id) : undefined,
+          )
+        }
         disabled={!running || !onControl}
         loading={pendingAction === "pauseMission"}
       >
@@ -122,7 +143,12 @@ function MissionControls({
       </Button>
       <Button
         variant="primary"
-        onClick={() => onControl?.resumeMission(mission.id)}
+        onClick={() =>
+          runAction(
+            "resumeMission",
+            onControl ? () => onControl.resumeMission(mission.id) : undefined,
+          )
+        }
         disabled={!paused || !onControl}
         loading={pendingAction === "resumeMission"}
       >
@@ -130,7 +156,12 @@ function MissionControls({
       </Button>
       <Button
         variant="danger"
-        onClick={() => onControl?.cancelMission(mission.id)}
+        onClick={() =>
+          runAction(
+            "cancelMission",
+            onControl ? () => onControl.cancelMission(mission.id) : undefined,
+          )
+        }
         disabled={!active || !onControl}
         loading={pendingAction === "cancelMission"}
       >
@@ -162,7 +193,6 @@ function PlanNodeCard({
       }}
       onClick={onSelect}
       aria-pressed={selected}
-      aria-current={selected ? undefined : undefined}
       aria-label={`${label}，状态 ${node.state}，第 ${node.attempt_no} 次尝试`}
     >
       <span className="hive-plan-node-title">{label}</span>
@@ -187,6 +217,7 @@ function Inspector({
   approvals,
   onControl,
   pendingAction,
+  runAction,
 }: {
   node: Node | null;
   meta: PlanNodeMeta | null;
@@ -194,6 +225,10 @@ function Inspector({
   approvals?: ApprovalSummary[];
   onControl?: PlanControl;
   pendingAction?: string | null;
+  runAction: (
+    action: PlanControlAction,
+    task: (() => void | Promise<unknown>) | undefined,
+  ) => void;
 }) {
   if (!node) {
     return (
@@ -223,7 +258,7 @@ function Inspector({
         <div>
           <dt>当前 attempt</dt>
           <dd>
-            {node.attempt_no} / {node.attempt_no + node.retry_budget}
+            {node.attempt_no} / {1 + node.retry_budget}
           </dd>
         </div>
         {meta?.role ? (
@@ -253,7 +288,9 @@ function Inspector({
       <Toolbar label="Node 人工裁决">
         <Button
           variant="primary"
-          onClick={() => onControl?.retryNode(node.id)}
+          onClick={() =>
+            runAction("retryNode", onControl ? () => onControl.retryNode(node.id) : undefined)
+          }
           disabled={node.state !== "needs_recovery" || !onControl}
           loading={pendingAction === "retryNode"}
         >
@@ -261,7 +298,9 @@ function Inspector({
         </Button>
         <Button
           variant="danger"
-          onClick={() => onControl?.abortNode(node.id)}
+          onClick={() =>
+            runAction("abortNode", onControl ? () => onControl.abortNode(node.id) : undefined)
+          }
           disabled={node.state !== "needs_recovery" || !onControl}
           loading={pendingAction === "abortNode"}
         >
@@ -278,21 +317,41 @@ function Inspector({
                 <span>{formatTime(approval.expires_at)} 过期</span>
               </div>
               <span className="hive-plan-approval-preview">
-                {approval.arguments_preview || "审批参数预览未提供"}
+                {approval.arguments_preview
+                  ? redactPreview(approval.arguments_preview)
+                  : "审批参数预览未提供"}
               </span>
               <Toolbar label={`审批操作 ${approval.id}`}>
                 <Button
                   variant="primary"
-                  onClick={() => onControl?.approveApproval(approval.id)}
-                  disabled={approval.state !== "pending" || !onControl}
+                  onClick={() =>
+                    runAction(
+                      "approveApproval",
+                      onControl ? () => onControl.approveApproval(approval.id) : undefined,
+                    )
+                  }
+                  disabled={
+                    approval.state !== "pending" ||
+                    !onControl ||
+                    Date.parse(approval.expires_at) <= Date.now()
+                  }
                   loading={pendingAction === "approveApproval"}
                 >
                   批准
                 </Button>
                 <Button
                   variant="danger"
-                  onClick={() => onControl?.rejectApproval(approval.id)}
-                  disabled={approval.state !== "pending" || !onControl}
+                  onClick={() =>
+                    runAction(
+                      "rejectApproval",
+                      onControl ? () => onControl.rejectApproval(approval.id) : undefined,
+                    )
+                  }
+                  disabled={
+                    approval.state !== "pending" ||
+                    !onControl ||
+                    Date.parse(approval.expires_at) <= Date.now()
+                  }
                   loading={pendingAction === "rejectApproval"}
                 >
                   拒绝
@@ -348,11 +407,41 @@ export function PlanView({
 }) {
   const classes = planStyles();
   const [selectedNodeId, setSelectedNodeId] = React.useState<string | null>(null);
+  const [localError, setLocalError] = React.useState<PlanErrorView | null>(null);
+  const [localPendingAction, setLocalPendingAction] =
+    React.useState<PlanControlAction | null>(null);
   const metadata = React.useMemo(() => metaFromSteps(steps), [steps]);
   const layout = React.useMemo(() => planLayout(nodes, metadata), [nodes, metadata]);
   const selectedNode = nodes.find((node) => node.id === selectedNodeId) ?? null;
   const selectedMeta = selectedNode ? metadata[selectedNode.id] ?? null : null;
   const recentEvents = summarizeEvents(events);
+  const effectivePendingAction = pendingAction ?? localPendingAction;
+  const runAction = React.useCallback(
+    (
+      action: PlanControlAction,
+      task: (() => void | Promise<unknown>) | undefined,
+    ) => {
+      if (!task) {
+        return;
+      }
+      setLocalError(null);
+      setLocalPendingAction(action);
+      void Promise.resolve()
+        .then(task)
+        .catch((actionError: unknown) => {
+          const described = describeError(actionError);
+          setLocalError({
+            code: described.code,
+            message: described.message,
+            status: described.status,
+          });
+        })
+        .finally(() => {
+          setLocalPendingAction(null);
+        });
+    },
+    [],
+  );
 
   const selectNode = React.useCallback(
     (nodeId: string | null) => {
@@ -383,12 +472,17 @@ export function PlanView({
                 label={mission.observation}
                 large
               />
-              <MissionControls mission={mission} onControl={onControl} pendingAction={pendingAction} />
+              <MissionControls
+                mission={mission}
+                onControl={onControl}
+                pendingAction={effectivePendingAction}
+                runAction={runAction}
+              />
             </div>
           ) : null
         }
       >
-        <ActionError error={error} />
+        <ActionError error={localError ?? error} />
         {status === "loading" ? (
           <EmptyState title="正在加载 Plan" description="正在获取 Mission、节点与事件快照。" />
         ) : null}
@@ -479,7 +573,8 @@ export function PlanView({
               events={events}
               approvals={approvals}
               onControl={onControl}
-              pendingAction={pendingAction}
+              pendingAction={effectivePendingAction}
+              runAction={runAction}
             />
           </div>
         ) : null}

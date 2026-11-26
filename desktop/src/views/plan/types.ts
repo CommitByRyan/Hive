@@ -48,13 +48,13 @@ export interface PlanViewProps {
 }
 
 export interface PlanControl {
-  pauseMission: (missionId: string) => void;
-  resumeMission: (missionId: string) => void;
-  cancelMission: (missionId: string) => void;
-  retryNode: (nodeId: string) => void;
-  abortNode: (nodeId: string) => void;
-  approveApproval: (approvalId: string) => void;
-  rejectApproval: (approvalId: string) => void;
+  pauseMission: (missionId: string) => void | Promise<unknown>;
+  resumeMission: (missionId: string) => void | Promise<unknown>;
+  cancelMission: (missionId: string) => void | Promise<unknown>;
+  retryNode: (nodeId: string) => void | Promise<unknown>;
+  abortNode: (nodeId: string) => void | Promise<unknown>;
+  approveApproval: (approvalId: string) => void | Promise<unknown>;
+  rejectApproval: (approvalId: string) => void | Promise<unknown>;
 }
 
 export interface PlanNodeMeta {
