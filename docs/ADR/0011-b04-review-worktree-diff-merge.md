@@ -40,7 +40,7 @@ Review 模式需要只读查看已注册 worktree 的列表、`git status` 摘�
   untracked 文件不被 `git diff` 输出，这是 git 原生语义；Review 端如需展示 untracked 应
   使用 `/worktrees/{id}/status` 的 `untracked[]`，而非 diff。
 
-### D4 merge 只创建审批、零写盘
+### D4 merge 先创建审批、零写盘；approve 后执行
 
 - `POST /worktrees/{id}/merge` 只创建一个 `tool_name = "git.merge"` 的 pending approval，
   `arguments_preview` 记录 `{worktree_id, branch, base_revision, target_ref}`；不调用
@@ -50,9 +50,15 @@ Review 模式需要只读查看已注册 worktree 的列表、`git status` 摘�
 - 同一 node/工具/request_hash 的 pending merge 请求去重：重复请求返回 409
   `merge_already_pending`，防止无界堆叠 pending approval。去重查询
   `find_pending_approval_by_hash` 是 `hive-store` 的只读追加方法。
-- 真正在 `approve` 后执行 merge（以及它应如何接入统一 policy→approval→execute→audit、
-  是否需要新事件/字段）不在本 ADR 决定，留待 H00 裁决；本阶段明确「approve 后执行 merge」
-  为遗留缺口，当前 `POST /api/approvals/{id}` 仍只记录决定（B02 语义）。
+- `POST /api/approvals/{id}` 返回 `approve` 后，后端读取 approval 的完整参数并执行 merge：
+  先校验 owning node、branch、worktree 清洁度与 `base_revision` 未漂移，再在进程内串行
+  调用 `WorktreeManager::merge`；执行前写 `node.tool_call`（intent），执行后写
+  `node.tool_result`（ok/conflict/error），两者都走 `append_event` 并广播。
+- 响应新增 `merge` 字段：`{"status":"merged","commit":...}`、
+  `{"status":"conflicts","paths":[...]}` 或 `{"status":"failed","code":...}`。审批决定本身
+  已落地，merge 失败不回滚审批；调用方修复冲突/脏工作区后重新发起 merge 审批。
+- `target_ref` 当前只支持 `HEAD`；其他值在审批请求中即视为不支持。base 漂移返回
+  `merge_base_drift`，要求重新审批，避免把审批时未覆盖的新提交合入。
 
 ### D5 路径与 base 校验
 
@@ -92,4 +98,4 @@ Review 模式需要只读查看已注册 worktree 的列表、`git status` 摘�
 
 - 正面：Review 只读链路可用，路径与 base 注入均有防线，merge 零写盘且幂等去重。
 - 代价：`base_revision` 依赖 merge-base，非 fork 场景（无共同祖先）会解析失败并返回 400；
-  untracked 不在 diff 内；merge 的 approve 后执行仍是显式缺口。
+  untracked 不在 diff 内；merge 执行失败后需要重新发起审批，不支持对同一 approval 重试。

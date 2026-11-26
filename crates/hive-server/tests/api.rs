@@ -1925,6 +1925,176 @@ async fn approval_diff_is_null_for_non_diffable_and_synthetic_for_fs_write() {
 }
 
 #[tokio::test]
+async fn approving_merge_executes_and_audits_tool_lifecycle() {
+    let dir = TempDir::new("worktree-approve-merge");
+    init_repo(dir.path());
+    let manager = WorktreeManager::new(dir.path().to_path_buf());
+    let node = NodeId::new();
+    let handle = manager.create(node, "HEAD").expect("create");
+    std::fs::write(handle.path.join("feature.txt"), b"feature\n").expect("write");
+    git(&handle.path, &["add", "feature.txt"]);
+    git(&handle.path, &["commit", "-q", "-m", "feature"]);
+    let base_head = head_sha(dir.path());
+    let app = worktree_app_with_node(dir.path(), node);
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/worktrees/{}/merge", node.prefixed()),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let approval_body = json_body(response).await;
+    let approval_id = approval_body["approval"]["id"].as_str().unwrap().to_owned();
+    let mission_id = approval_body["approval"]["mission_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tool_call_id = approval_body["approval"]["tool_call_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/approvals/{approval_id}"),
+            json!({"decision": "approve"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["approval"]["state"], "approved");
+    assert_eq!(body["merge"]["status"], "merged");
+    assert_ne!(head_sha(dir.path()), base_head);
+    let merged = std::fs::read_to_string(dir.path().join("feature.txt")).expect("merged file");
+    assert!(
+        merged.contains("feature"),
+        "unexpected merged file: {merged:?}"
+    );
+
+    let response = app
+        .oneshot(get(&format!("/api/missions/{mission_id}")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    let events = body["events"].as_array().expect("events");
+    let has_kind = |kind: &str| {
+        events.iter().any(|event| {
+            event["kind"] == kind
+                && event["payload"]["tool_call_id"].as_str() == Some(tool_call_id.as_str())
+        })
+    };
+    assert!(
+        has_kind("node.tool_call"),
+        "missing intent event: {events:?}"
+    );
+    assert!(
+        has_kind("node.tool_result"),
+        "missing result event: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn approving_merge_refuses_when_base_revision_drifted() {
+    let dir = TempDir::new("worktree-merge-drift");
+    init_repo(dir.path());
+    let manager = WorktreeManager::new(dir.path().to_path_buf());
+    let node = NodeId::new();
+    let handle = manager.create(node, "HEAD").expect("create");
+    std::fs::write(handle.path.join("feature.txt"), b"feature\n").expect("write");
+    git(&handle.path, &["add", "feature.txt"]);
+    git(&handle.path, &["commit", "-q", "-m", "feature"]);
+    let app = worktree_app_with_node(dir.path(), node);
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/worktrees/{}/merge", node.prefixed()),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    let approval_id = json_body(response).await["approval"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    std::fs::write(dir.path().join("root.txt"), b"root\n").expect("write");
+    git(dir.path(), &["add", "root.txt"]);
+    git(dir.path(), &["commit", "-q", "-m", "root advance"]);
+    let root_head = head_sha(dir.path());
+    git(&handle.path, &["merge", "--no-edit", &root_head]);
+
+    let response = app
+        .oneshot(post_json(
+            &format!("/api/approvals/{approval_id}"),
+            json!({"decision": "approve"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["approval"]["state"], "approved");
+    assert_eq!(body["merge"]["status"], "failed");
+    assert_eq!(body["merge"]["code"], "merge_base_drift");
+    assert_eq!(head_sha(dir.path()), root_head);
+    assert!(!dir.path().join("feature.txt").exists());
+}
+
+#[tokio::test]
+async fn approving_conflicting_merge_reports_conflict_without_writing() {
+    let dir = TempDir::new("worktree-merge-conflict");
+    init_repo(dir.path());
+    let manager = WorktreeManager::new(dir.path().to_path_buf());
+    let node = NodeId::new();
+    let handle = manager.create(node, "HEAD").expect("create");
+    std::fs::write(handle.path.join("README.md"), b"feature\n").expect("write");
+    git(&handle.path, &["add", "README.md"]);
+    git(&handle.path, &["commit", "-q", "-m", "feature readme"]);
+    let app = worktree_app_with_node(dir.path(), node);
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/worktrees/{}/merge", node.prefixed()),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    let approval_id = json_body(response).await["approval"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    std::fs::write(dir.path().join("README.md"), b"root\n").expect("write");
+    git(dir.path(), &["add", "README.md"]);
+    git(dir.path(), &["commit", "-q", "-m", "root readme"]);
+    let root_head = head_sha(dir.path());
+
+    let response = app
+        .oneshot(post_json(
+            &format!("/api/approvals/{approval_id}"),
+            json!({"decision": "approve"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["merge"]["status"], "conflicts");
+    assert_eq!(body["merge"]["paths"][0], "README.md");
+    assert_eq!(head_sha(dir.path()), root_head);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("README.md")).expect("read"),
+        "root\n"
+    );
+}
+
+#[tokio::test]
 async fn non_node_worktree_is_listable_statusable_and_merge_returns_404() {
     let dir = TempDir::new("worktree-orphan");
     init_repo(dir.path());

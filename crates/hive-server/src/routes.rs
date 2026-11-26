@@ -19,7 +19,7 @@ use hive_types::{
     observe_mission, ApprovalId, ApprovalState, ArtifactId, EventId, EventInput, EventKind,
     LeaseToken, MissionId, NodeId, NodeState, RoutineId, ToolCallId,
 };
-use hive_workspace::{WorkspaceError, WorktreeManager};
+use hive_workspace::{MergeOutcome, WorkspaceError, WorktreeManager};
 
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -674,12 +674,18 @@ pub async fn decide_approval(
         (decided, node, envelope)
     };
     state.broadcast(&envelope);
+    let merge = if approval.state == ApprovalState::Approved && approval.tool_name == "git.merge" {
+        execute_merge_approval(&state, &approval)?
+    } else {
+        Value::Null
+    };
     Ok(json_response(
         StatusCode::OK,
         json!({
             "approval": approval_json(&approval)?,
             "node": node.as_ref().map(node_json).unwrap_or(Value::Null),
             "last_seq": envelope.seq,
+            "merge": merge,
         }),
     ))
 }
@@ -859,6 +865,221 @@ pub async fn merge_worktree(
         StatusCode::CREATED,
         json!({ "approval": approval_json(&approval)? }),
     ))
+}
+
+static MERGE_EXECUTION_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct MergeApprovalArgs {
+    worktree_id: String,
+    branch: String,
+    base_revision: String,
+    target_ref: String,
+}
+
+fn parse_merge_approval_args(approval: &ApprovalRecord) -> Result<MergeApprovalArgs, String> {
+    let value: Value = serde_json::from_str(&approval.arguments_preview)
+        .map_err(|error| format!("invalid merge arguments: {error}"))?;
+    let field = |name: &str| {
+        value
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("merge arguments missing `{name}`"))
+    };
+    Ok(MergeApprovalArgs {
+        worktree_id: field("worktree_id")?,
+        branch: field("branch")?,
+        base_revision: field("base_revision")?,
+        target_ref: value
+            .get("target_ref")
+            .and_then(Value::as_str)
+            .unwrap_or("HEAD")
+            .to_owned(),
+    })
+}
+
+fn merge_failure(code: &str, message: impl Into<String>) -> Value {
+    json!({ "status": "failed", "code": code, "message": message.into() })
+}
+
+fn append_merge_event(
+    state: &AppState,
+    approval: &ApprovalRecord,
+    kind: EventKind,
+    extra: Value,
+) -> Result<hive_types::EventEnvelope, ApiError> {
+    let mut payload = json!({
+        "tool_call_id": approval.tool_call_id.to_string(),
+        "tool_name": &approval.tool_name,
+        "tool_version": approval.tool_version,
+        "request_hash": &approval.request_hash,
+    });
+    if let (Some(payload), Some(extra)) = (payload.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra {
+            payload.insert(key.clone(), value.clone());
+        }
+    }
+    let event = EventInput {
+        event_id: EventId::new(),
+        kind,
+        mission_id: approval.mission_id,
+        run_id: approval.run_id,
+        node_id: Some(approval.node_id),
+        session_id: approval.session_id,
+        attempt_no: Some(approval.attempt_no),
+        trace_id: None,
+        payload,
+    };
+    let envelope = {
+        let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        store.append_event(&event).map_err(ApiError::store)?
+    };
+    state.broadcast(&envelope);
+    Ok(envelope)
+}
+
+fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result<Value, ApiError> {
+    let args = match parse_merge_approval_args(approval) {
+        Ok(args) => args,
+        Err(message) => return Ok(merge_failure("merge_approval_invalid", message)),
+    };
+    if args.target_ref != "HEAD" {
+        return Ok(merge_failure(
+            "merge_target_unsupported",
+            format!(
+                "target_ref `{}` is not supported; only HEAD",
+                args.target_ref
+            ),
+        ));
+    }
+    let Some(root) = state.workspace_root.as_deref() else {
+        return Ok(merge_failure(
+            "worktrees_unavailable",
+            "workspace root is not configured",
+        ));
+    };
+    let manager = WorktreeManager::new(root.to_path_buf());
+    let Some(handle) = manager
+        .list()
+        .map_err(workspace_error)?
+        .into_iter()
+        .find(|handle| manager.worktree_id(handle) == args.worktree_id)
+    else {
+        return Ok(merge_failure(
+            "worktree_not_found",
+            format!("worktree {}", args.worktree_id),
+        ));
+    };
+    if handle.node_id != Some(approval.node_id) {
+        return Ok(merge_failure(
+            "merge_worktree_mismatch",
+            "worktree is not owned by the approval node",
+        ));
+    }
+    if handle.branch != args.branch {
+        return Ok(merge_failure(
+            "merge_branch_drift",
+            format!(
+                "worktree branch changed from `{}` to `{}`",
+                args.branch, handle.branch
+            ),
+        ));
+    }
+    if manager.status(&handle).map_err(workspace_error)?.dirty {
+        return Ok(merge_failure(
+            "worktree_dirty",
+            "worktree has uncommitted changes; commit or clean before merge",
+        ));
+    }
+    let current_base = manager.base_revision(&handle).map_err(workspace_error)?;
+    if current_base != args.base_revision {
+        return Ok(merge_failure(
+            "merge_base_drift",
+            format!(
+                "base revision moved from `{}` to `{}`; request a new merge approval",
+                args.base_revision, current_base
+            ),
+        ));
+    }
+
+    append_merge_event(
+        state,
+        approval,
+        EventKind::NodeToolCall,
+        json!({
+            "phase": "intent",
+            "branch": &args.branch,
+            "base_revision": &args.base_revision,
+            "target_ref": &args.target_ref,
+        }),
+    )?;
+
+    let outcome = {
+        let _gate = MERGE_EXECUTION_GATE
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        manager.merge(
+            &args.target_ref,
+            &args.branch,
+            &format!("merge: {} (approval {})", args.branch, approval.approval_id),
+        )
+    };
+
+    match outcome {
+        Ok(MergeOutcome::Merged { commit }) => {
+            append_merge_event(
+                state,
+                approval,
+                EventKind::NodeToolResult,
+                json!({
+                    "status": "ok",
+                    "summary": format!("merged {} into HEAD at {}", args.branch, commit),
+                }),
+            )?;
+            Ok(json!({
+                "status": "merged",
+                "branch": args.branch,
+                "target_ref": args.target_ref,
+                "commit": commit,
+            }))
+        }
+        Ok(MergeOutcome::Conflicts { paths }) => {
+            append_merge_event(
+                state,
+                approval,
+                EventKind::NodeToolResult,
+                json!({
+                    "status": "conflict",
+                    "code": "merge_conflict",
+                    "paths": &paths,
+                    "summary": format!("merge of {} conflicts on {} path(s)", args.branch, paths.len()),
+                }),
+            )?;
+            Ok(json!({ "status": "conflicts", "branch": args.branch, "paths": paths }))
+        }
+        Err(WorkspaceError::DirtyProjectRoot(path)) => {
+            let message = format!("project root `{path}` is dirty; merge refused");
+            append_merge_event(
+                state,
+                approval,
+                EventKind::NodeToolResult,
+                json!({ "status": "error", "code": "project_root_dirty", "message": &message }),
+            )?;
+            Ok(merge_failure("project_root_dirty", message))
+        }
+        Err(error) => {
+            let message = error.to_string();
+            append_merge_event(
+                state,
+                approval,
+                EventKind::NodeToolResult,
+                json!({ "status": "error", "code": "merge_failed", "message": &message }),
+            )?;
+            Ok(merge_failure("merge_failed", message))
+        }
+    }
 }
 
 pub async fn pause_mission(
