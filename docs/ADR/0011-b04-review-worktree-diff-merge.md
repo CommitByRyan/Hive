@@ -4,7 +4,8 @@
 - 日期：2026-11-26
 - 输入：`docs/desktop/FRONTEND_CONTRACT.md` §4.5/§4.6、Hive Desktop 白板 B04、根 `AGENTS.md`
 - 影响：`crates/hive-workspace`（读侧）、`crates/hive-server`（routes/state/lib）、
-  `crates/hive-store`（仅追加只读查询）
+  `crates/hive-store`（追加只读查询 + 审批驱动的 `append_approval_tool_event` 写事务，
+  见 D4/D7）
 
 ## 背景
 
@@ -53,7 +54,8 @@ Review 模式需要只读查看已注册 worktree 的列表、`git status` 摘�
 - `POST /api/approvals/{id}` 返回 `approve` 后，后端读取 approval 的完整参数并执行 merge：
   先校验 owning node、branch、worktree 清洁度与 `base_revision` 未漂移，再在进程内串行
   调用 `WorktreeManager::merge`；执行前写 `node.tool_call`（intent），执行后写
-  `node.tool_result`（ok/conflict/error），两者都走 `append_event` 并广播。
+  `node.tool_result`（ok/conflict/error），两者不再直接 `append_event`，而是走统一工具
+  审计入口（见 D7）并广播。
 - 校验、审批消费、intent、merge、result 全部在同一把进程内互斥锁内完成；执行前用
   `consume_approval` 原子消费审批（同时核对 tool_call_id/request_hash/attempt/lease），
   因此并发审批不会在漂移检查后交错，重放会被 `merge_approval_replayed` 拒绝。若 node
@@ -61,6 +63,8 @@ Review 模式需要只读查看已注册 worktree 的列表、`git status` 摘�
 - 响应新增 `merge` 字段：`{"status":"merged","commit":...}`、
   `{"status":"conflicts","paths":[...]}` 或 `{"status":"failed","code":...}`。审批决定本身
   已落地，merge 失败不回滚审批；调用方修复冲突/脏工作区后重新发起 merge 审批。
+- 审批消费成功后，`GET /api/approvals/{id}` 与 approve 响应的 `approval` 均带
+  `consumed_at_ms`，作为消费事实的观察证据。
 - `target_ref` 当前只支持 `HEAD`；其他值在审批请求中即视为不支持。base 漂移返回
   `merge_base_drift`，要求重新审批，避免把审批时未覆盖的新提交合入。
 
@@ -83,23 +87,53 @@ Review 模式需要只读查看已注册 worktree 的列表、`git status` 摘�
 
 - `GET /api/approvals/{id}` 的 `diff` 仅对写文件/Git 类工具非空：`fs.write` 或 `git.*`。
 - `fs.write`：从完整 arguments（缺省回退 `arguments_preview`）解析 `path`/`content`，
-  对工作区根内的目标文件做合成 unified diff（老内容→新内容，行级 LCS 统计
-  additions/deletions）。路径越界或参数缺失时 `diff` 为 `null`。
+  对**生产实际工具工作区根**（`runtime_config.sandbox_dir`，缺省回退 `workspace_root`）
+  内的目标文件做合成 unified diff（老内容→新内容，行级 LCS 统计 additions/deletions）。
+  不用项目根冒充沙箱根：当项目根与 sandbox 下存在同名文件时，diff 的旧内容必须来自
+  sandbox 目标。路径越界或参数缺失时 `diff` 为 `null`。
 - `git.*`（含 merge approval）：从 arguments 解析 `worktree_id`，用 `WorktreeManager::find`
   定位 handle，`base_revision` 缺省取 `manager.base_revision`，返回该 worktree 相对 base
   的 diff；拿不到 worktree/参数时 `diff` 为 `null`，不用项目根冒充。
+
+### D7 merge 执行统一走工具审计 + spawn_blocking（B04H 收口）
+
+- **统一工具审计**：approve 后执行 merge 不再直接 `append_event`。有活跃租约时走
+  `Store::append_tool_event`；无活跃租约（审批驱动执行）时走新增的
+  `Store::append_approval_tool_event`。两条路径共享同一套 `append_tool_event_on` 事务核心：
+  写 `tool_calls` 事实行、扣减 `tool_calls` 预算、写事件行，随后追加 `tool_audit` hash 链，
+  最后 SSE 广播。intent（`node.tool_call`）与 result（`node.tool_result`）都保留。
+  `append_approval_tool_event` 是“审批驱动、可能无活跃租约”的等价统一审计事务，不绕过审计。
+- **并发与消费**：`execute_merge_approval` 在进程内互斥锁内先 `consume_approval`（原子消费，
+  核对 tool_call_id/request_hash/attempt/lease），再执行 merge。并发 approve 只有单赢家，
+  其余返回 409/400 `approval_not_pending`；重放被 `merge_approval_replayed` 拒绝。base/branch/
+  attempt/lease 漂移与脏 worktree 在执行前被拒绝；冲突由 `preview_merge` 提前探测，不写盘。
+  `git merge` 使用 `--no-ff`，因此 `base..HEAD` 会包含 feature commit + 一个 merge commit，
+  测试以 `rev-list --count --merges` 断言“恰好一个 merge commit”，而非总提交数。
+- **阻塞调用移出 Tokio worker**：`list`/`status`/`diff`/`approval_diff`/`merge` 内的
+  `WorktreeManager` 与 git/diff/status 同步逻辑移入 `tokio::task::spawn_blocking`；
+  `decide_approval` 中的 `execute_merge_approval` 同样移入 `spawn_blocking`。响应形状与
+  错误码保持不变，`JoinError` 统一映射为 500 `store_lock` 形状的 ApiError。
 
 ## 已知占位（生产接线待 H00 裁决）
 
 - 生产 worktree 根接线已修：`main.rs` 用 `std::env::current_dir()`（与 `Config::load()` 同源）
   设置 `with_workspace_root`，`with_runtime` 不再覆盖显式设置的 worktree 根，也不再以
   `sandbox_dir` 冒充。测试继续用显式临时根。
-- git 命令（`list`/`status`/`diff`/`approval_diff`）在 async handler 内同步执行，会阻塞
-  axum 工作线程。低并发本地 Review 可接受，但本阶段未引入 `spawn_blocking`，不声称并发
-  安全；是否改为阻塞专用线程池待后续阶段处理。
+- git 命令已移入 `spawn_blocking`（见 D7）。但 `spawn_blocking` 使用 Tokio 默认阻塞池，
+  未引入有界专用阻塞池；极高并发下阻塞任务仍可能排队，不做硬性并发上限承诺。
+- `hive-store` 新增写方法 `append_approval_tool_event` 超出本 ADR 原先“仅追加只读查询”
+  的字面范围，但未改 V1–V7 schema/迁移，仅供审批路径统一审计事务使用；是否放宽
+  `hive-store` 边界由 H00 裁决。
+- `fs.write` approval diff 的 sandbox 根依赖 `state.runtime_config.sandbox_dir`；未配置
+  runtime 或 sandbox 时回退 `workspace_root`，此时仍可能退化为项目根语义，属于明确回退
+  而非闭环。
 
 ## 后果
 
-- 正面：Review 只读链路可用，路径与 base 注入均有防线，merge 零写盘且幂等去重。
+- 正面：Review 只读链路可用，路径与 base 注入均有防线，merge 零写盘且幂等去重；merge
+  执行统一走 `tool_calls`/`tool_audit` 审计与 SSE 广播；git/diff 同步调用移出 Tokio worker；
+  并发 approve 单赢家、漂移/脏工作区/冲突均在写盘前拒绝。
 - 代价：`base_revision` 依赖 merge-base，非 fork 场景（无共同祖先）会解析失败并返回 400；
-  untracked 不在 diff 内；merge 执行失败后需要重新发起审批，不支持对同一 approval 重试。
+  untracked 不在 diff 内；merge 执行失败后需要重新发起审批，不支持对同一 approval 重试；
+  `hive-store` 边界因 `append_approval_tool_event` 放宽，需 H00 确认；`spawn_blocking`
+  仍用 Tokio 默认阻塞池，无有界并发上限。
