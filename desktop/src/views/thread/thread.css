@@ -1,0 +1,155 @@
+.hive-thread-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 16px;
+  min-height: 100%;
+}
+
+.hive-thread-scroll {
+  overflow-y: auto;
+  max-height: calc(100vh - 220px);
+  min-height: 320px;
+  padding-right: 12px;
+  outline: none;
+}
+
+.hive-thread-scroll:focus-visible {
+  outline: 2px solid var(--hive-color-thread);
+  outline-offset: 2px;
+}
+
+.hive-thread-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hive-thread-user,
+.hive-thread-assistant {
+  border-left: 2px solid var(--hive-color-neutral-muted);
+  padding-left: 12px;
+}
+
+.hive-thread-assistant {
+  border-left-color: var(--hive-color-thread);
+}
+
+.hive-thread-turn-header,
+.hive-thread-tool,
+.hive-thread-user {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.hive-thread-user,
+.hive-thread-assistant {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.hive-thread-user > p,
+.hive-thread-text,
+.hive-thread-tool-summary {
+  margin: 4px 0 0;
+  font-size: var(--hive-font-size-sm, 13px);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.hive-thread-role {
+  font-family: ui-monospace, monospace;
+  font-size: var(--hive-font-size-xs, 11px);
+  color: var(--hive-color-muted);
+}
+
+.hive-thread-model {
+  font-size: var(--hive-font-size-xs, 11px);
+  color: var(--hive-color-muted);
+}
+
+.hive-thread-user time,
+.hive-thread-turn-header time {
+  margin-left: auto;
+  font-size: var(--hive-font-size-xs, 11px);
+  color: var(--hive-color-muted);
+}
+
+.hive-thread-tools {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hive-thread-tool {
+  flex-wrap: wrap;
+  min-height: 24px;
+}
+
+.hive-thread-side {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+
+.hive-thread-meta {
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.hive-thread-meta > div,
+.hive-thread-error {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hive-thread-error {
+  align-items: center;
+  color: var(--hive-color-danger);
+  border-left: 2px solid var(--hive-color-danger);
+  padding-left: 8px;
+}
+
+.hive-thread-more {
+  display: flex;
+  justify-content: center;
+  padding: 16px 0 8px;
+}
+
+.hive-thread-caret {
+  display: inline-block;
+  width: 7px;
+  height: 15px;
+  margin-left: 3px;
+  background: var(--hive-color-thread);
+  animation: hive-thread-blink 1s steps(2) infinite;
+}
+
+@keyframes hive-thread-blink {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hive-thread-caret {
+    animation: none;
+  }
+}
+
+@media (max-width: 960px) {
+  .hive-thread-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .hive-thread-scroll {
+    max-height: none;
+  }
+}
