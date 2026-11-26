@@ -11,7 +11,7 @@ use std::path::Path as FsPath;
 use hive_llm::ModelCapabilities;
 use hive_runtime::{global_metrics, METRIC_BUDGET_EXCEEDED_TOTAL};
 use hive_store::{
-    AgentMessageRole, ApprovalDecision, ApprovalInput, ApprovalRecord, ArtifactRecord,
+    AgentMessageRole, ApprovalDecision, ApprovalInput, ApprovalRecord, ArtifactRecord, LeaseGuard,
     MissionListRecord, MissionRecord, NodeRecord, RoutineRecord, RunRecord, TranscriptMessage,
     TranscriptTurn, UserTranscriptMessage,
 };
@@ -675,7 +675,11 @@ pub async fn decide_approval(
     };
     state.broadcast(&envelope);
     let merge = if approval.state == ApprovalState::Approved && approval.tool_name == "git.merge" {
-        execute_merge_approval(&state, &approval)?
+        let merge_state = state.clone();
+        let merge_approval = approval.clone();
+        tokio::task::spawn_blocking(move || execute_merge_approval(&merge_state, &merge_approval))
+            .await
+            .map_err(join_error)??
     } else {
         Value::Null
     };
@@ -722,27 +726,48 @@ pub async fn get_approval(
         .map(|redacted| serde_json::from_str::<Value>(&redacted).unwrap_or(Value::String(redacted)))
         .unwrap_or(Value::Null);
     value["arguments_preview"] = json!(redact_tool_text(&approval.arguments_preview));
-    value["diff"] = approval_diff(&state, &approval, arguments.as_deref())?;
+    let workspace_root = state.workspace_root.clone();
+    let sandbox_dir = state
+        .runtime_config
+        .as_ref()
+        .map(|config| config.sandbox_dir.clone());
+    let approval_for_diff = approval.clone();
+    let arguments_for_diff = arguments.clone();
+    value["diff"] = tokio::task::spawn_blocking(move || {
+        approval_diff(
+            workspace_root.as_deref(),
+            sandbox_dir.as_deref(),
+            &approval_for_diff,
+            arguments_for_diff.as_deref(),
+        )
+    })
+    .await
+    .map_err(join_error)?;
     Ok(json_response(StatusCode::OK, value))
 }
 
 pub async fn list_worktrees(State(state): State<AppState>) -> Result<Response, ApiError> {
     let root = workspace_root(&state)?.to_path_buf();
-    let manager = WorktreeManager::new(root);
-    let handles = manager.list().map_err(workspace_error)?;
-    let mut items = Vec::with_capacity(handles.len());
-    for handle in &handles {
-        let base_revision = manager.base_revision(handle).map_err(workspace_error)?;
-        let status = manager.status(handle).map_err(workspace_error)?;
-        items.push(json!({
-            "id": manager.worktree_id(handle),
-            "path": handle.path.display().to_string(),
-            "branch": handle.branch,
-            "base_revision": base_revision,
-            "status": if status.dirty { "dirty" } else { "clean" },
-            "dirty": status.dirty,
-        }));
-    }
+    let items = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, ApiError> {
+        let manager = WorktreeManager::new(root);
+        let handles = manager.list().map_err(workspace_error)?;
+        let mut items = Vec::with_capacity(handles.len());
+        for handle in &handles {
+            let base_revision = manager.base_revision(handle).map_err(workspace_error)?;
+            let status = manager.status(handle).map_err(workspace_error)?;
+            items.push(json!({
+                "id": manager.worktree_id(handle),
+                "path": handle.path.display().to_string(),
+                "branch": handle.branch,
+                "base_revision": base_revision,
+                "status": if status.dirty { "dirty" } else { "clean" },
+                "dirty": status.dirty,
+            }));
+        }
+        Ok(items)
+    })
+    .await
+    .map_err(join_error)??;
     Ok(json_response(StatusCode::OK, json!({ "worktrees": items })))
 }
 
@@ -750,19 +775,23 @@ pub async fn worktree_status(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let (manager, handle) = find_worktree(&state, &id)?;
-    let summary = manager.status_summary(&handle).map_err(workspace_error)?;
-    Ok(json_response(
-        StatusCode::OK,
-        json!({
+    let root = workspace_root(&state)?.to_path_buf();
+    let body = tokio::task::spawn_blocking(move || -> Result<Value, ApiError> {
+        let manager = WorktreeManager::new(root);
+        let handle = find_worktree_in(&manager, &id)?;
+        let summary = manager.status_summary(&handle).map_err(workspace_error)?;
+        Ok(json!({
             "branch": summary.branch,
             "ahead": summary.ahead,
             "behind": summary.behind,
             "staged": summary.staged,
             "unstaged": summary.unstaged,
             "untracked": summary.untracked,
-        }),
-    ))
+        }))
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(json_response(StatusCode::OK, body))
 }
 
 pub async fn worktree_diff(
@@ -771,24 +800,27 @@ pub async fn worktree_diff(
     query: Result<Query<WorktreeDiffQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let params = parse_query(query)?;
-    let (manager, handle) = find_worktree(&state, &id)?;
-    let base = match params.base.as_deref() {
-        None => manager.base_revision(&handle).map_err(workspace_error)?,
-        Some(value) => value.to_owned(),
-    };
+    let root = workspace_root(&state)?.to_path_buf();
+    let base = params.base.clone();
     let path = params
         .path
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(FsPath::new);
-    let diff = manager
-        .diff(&handle, &base, path)
-        .map_err(workspace_error)?;
-    let (patch, truncated) = truncate_diff_patch(&diff.patch);
-    Ok(json_response(
-        StatusCode::OK,
-        json!({
+        .map(str::to_owned);
+    let body = tokio::task::spawn_blocking(move || -> Result<Value, ApiError> {
+        let manager = WorktreeManager::new(root);
+        let handle = find_worktree_in(&manager, &id)?;
+        let base = match base.as_deref() {
+            None => manager.base_revision(&handle).map_err(workspace_error)?,
+            Some(value) => value.to_owned(),
+        };
+        let path = path.as_deref().map(FsPath::new);
+        let diff = manager
+            .diff(&handle, &base, path)
+            .map_err(workspace_error)?;
+        let (patch, truncated) = truncate_diff_patch(&diff.patch);
+        Ok(json!({
             "path": diff.path,
             "base": diff.base,
             "patch": patch,
@@ -797,31 +829,43 @@ pub async fn worktree_diff(
                 "additions": diff.additions,
                 "deletions": diff.deletions,
             },
-        }),
-    ))
+        }))
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(json_response(StatusCode::OK, body))
 }
 
 pub async fn merge_worktree(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let (manager, handle) = find_worktree(&state, &id)?;
-    let base_revision = manager.base_revision(&handle).map_err(workspace_error)?;
-    let status = manager.status(&handle).map_err(workspace_error)?;
-    if status.dirty {
-        return Err(ApiError::conflict(
-            "worktree_dirty",
-            "worktree has uncommitted changes; commit or clean before requesting merge",
-        ));
-    }
-    let node_id = handle.node_id.ok_or_else(|| {
-        ApiError::not_found("worktree_not_owned", "worktree is not owned by a node")
-    })?;
-    let worktree_id = manager.worktree_id(&handle);
-    let request_hash = merge_request_hash(&worktree_id, &handle.branch, &base_revision);
+    let root = workspace_root(&state)?.to_path_buf();
+    let (node_id, worktree_id, branch, base_revision) = tokio::task::spawn_blocking(
+        move || -> Result<(NodeId, String, String, String), ApiError> {
+            let manager = WorktreeManager::new(root);
+            let handle = find_worktree_in(&manager, &id)?;
+            let base_revision = manager.base_revision(&handle).map_err(workspace_error)?;
+            let status = manager.status(&handle).map_err(workspace_error)?;
+            if status.dirty {
+                return Err(ApiError::conflict(
+                    "worktree_dirty",
+                    "worktree has uncommitted changes; commit or clean before requesting merge",
+                ));
+            }
+            let worktree_id = manager.worktree_id(&handle);
+            let node_id = handle.node_id.ok_or_else(|| {
+                ApiError::not_found("worktree_not_owned", "worktree is not owned by a node")
+            })?;
+            Ok((node_id, worktree_id, handle.branch, base_revision))
+        },
+    )
+    .await
+    .map_err(join_error)??;
+    let request_hash = merge_request_hash(&worktree_id, &branch, &base_revision);
     let arguments_preview = json!({
         "worktree_id": worktree_id,
-        "branch": handle.branch,
+        "branch": branch,
         "base_revision": base_revision,
         "target_ref": "HEAD",
     })
@@ -913,12 +957,11 @@ fn merge_failure(code: &str, message: impl Into<String>) -> Value {
     json!({ "status": "failed", "code": code, "message": message.into() })
 }
 
-fn append_merge_event(
-    state: &AppState,
+fn merge_tool_event(
     approval: &ApprovalRecord,
     kind: EventKind,
     extra: Value,
-) -> Result<hive_types::EventEnvelope, ApiError> {
+) -> (EventInput, Value) {
     let mut payload = json!({
         "tool_call_id": approval.tool_call_id.to_string(),
         "tool_name": &approval.tool_name,
@@ -939,14 +982,71 @@ fn append_merge_event(
         session_id: approval.session_id,
         attempt_no: Some(approval.attempt_no),
         trace_id: None,
-        payload,
+        payload: payload.clone(),
     };
+    (event, payload)
+}
+
+/// Persist a merge tool lifecycle event through the unified tool audit path,
+/// append its `tool_audit` hash-chain link, and broadcast it over SSE.
+///
+/// When the owning node still holds the approval lease, the event goes through
+/// [`hive_store::Store::append_tool_event`]; otherwise it uses the equivalent
+/// approval-bound transaction [`hive_store::Store::append_approval_tool_event`].
+/// Both maintain the `tool_calls` fact row and the `tool_calls` budget, and
+/// neither silently bypasses the audit chain.
+fn emit_merge_tool_event(
+    state: &AppState,
+    approval: &ApprovalRecord,
+    guard: Option<&LeaseGuard>,
+    kind: EventKind,
+    extra: Value,
+) -> Result<hive_types::EventEnvelope, ApiError> {
+    let (event, payload) = merge_tool_event(approval, kind, extra);
     let envelope = {
         let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
-        store.append_event(&event).map_err(ApiError::store)?
+        match guard {
+            Some(guard) => {
+                store.append_tool_event(approval.node_id, guard, &event, hive_store::now_ms())
+            }
+            None => store.append_approval_tool_event(
+                approval.node_id,
+                approval.attempt_no,
+                &approval.lease_token,
+                &event,
+                hive_store::now_ms(),
+            ),
+        }
+        .map_err(merge_tool_store_error)?
     };
+    {
+        let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        store
+            .append_tool_audit(
+                approval.mission_id,
+                approval.tool_call_id,
+                kind.as_str(),
+                payload,
+                hive_store::now_ms(),
+            )
+            .map_err(ApiError::store)?;
+    }
     state.broadcast(&envelope);
     Ok(envelope)
+}
+
+fn merge_tool_store_error(error: hive_store::StoreError) -> ApiError {
+    match error {
+        hive_store::StoreError::StaleExecution => ApiError::conflict(
+            "merge_approval_stale",
+            "approval no longer matches the node execution",
+        ),
+        hive_store::StoreError::BudgetExceeded { dimension } => ApiError::conflict(
+            "merge_budget_exceeded",
+            format!("tool budget dimension `{dimension}` would be exceeded"),
+        ),
+        other => ApiError::store(other),
+    }
 }
 
 fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result<Value, ApiError> {
@@ -985,6 +1085,10 @@ fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result
             ));
         }
     }
+    let lease_guard = node.lease_token.as_ref().map(|lease_token| LeaseGuard {
+        attempt_no: node.attempt_no,
+        lease_token: lease_token.clone(),
+    });
     if args.target_ref != "HEAD" {
         return Ok(merge_failure(
             "merge_target_unsupported",
@@ -1072,9 +1176,10 @@ fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result
         Err(error) => return Err(ApiError::store(error)),
     }
 
-    append_merge_event(
+    if let Err(error) = emit_merge_tool_event(
         state,
         approval,
+        lease_guard.as_ref(),
         EventKind::NodeToolCall,
         json!({
             "phase": "intent",
@@ -1082,7 +1187,12 @@ fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result
             "base_revision": &args.base_revision,
             "target_ref": &args.target_ref,
         }),
-    )?;
+    ) {
+        if error.code == "merge_approval_stale" || error.code == "merge_budget_exceeded" {
+            return Ok(merge_failure(error.code, error.message));
+        }
+        return Err(error);
+    }
 
     let outcome = manager.merge(
         &args.target_ref,
@@ -1092,9 +1202,10 @@ fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result
 
     match outcome {
         Ok(MergeOutcome::Merged { commit }) => {
-            append_merge_event(
+            emit_merge_tool_event(
                 state,
                 approval,
+                lease_guard.as_ref(),
                 EventKind::NodeToolResult,
                 json!({
                     "status": "ok",
@@ -1109,9 +1220,10 @@ fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result
             }))
         }
         Ok(MergeOutcome::Conflicts { paths }) => {
-            append_merge_event(
+            emit_merge_tool_event(
                 state,
                 approval,
+                lease_guard.as_ref(),
                 EventKind::NodeToolResult,
                 json!({
                     "status": "conflict",
@@ -1124,9 +1236,10 @@ fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result
         }
         Err(WorkspaceError::DirtyProjectRoot(path)) => {
             let message = format!("project root `{path}` is dirty; merge refused");
-            append_merge_event(
+            emit_merge_tool_event(
                 state,
                 approval,
+                lease_guard.as_ref(),
                 EventKind::NodeToolResult,
                 json!({ "status": "error", "code": "project_root_dirty", "message": &message }),
             )?;
@@ -1134,9 +1247,10 @@ fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result
         }
         Err(error) => {
             let message = error.to_string();
-            append_merge_event(
+            emit_merge_tool_event(
                 state,
                 approval,
+                lease_guard.as_ref(),
                 EventKind::NodeToolResult,
                 json!({ "status": "error", "code": "merge_failed", "message": &message }),
             )?;
@@ -1548,6 +1662,7 @@ fn approval_json(approval: &ApprovalRecord) -> Result<Value, ApiError> {
         "decided_at": approval.decided_at_ms.map(hive_store::rfc3339_from_ms),
         "decided_by": approval.decided_by,
         "decision_note": approval.decision_note,
+        "consumed_at_ms": approval.consumed_at_ms,
     }))
 }
 
@@ -1738,19 +1853,20 @@ fn workspace_root(state: &AppState) -> Result<&FsPath, ApiError> {
     })
 }
 
-fn find_worktree(
-    state: &AppState,
+fn find_worktree_in(
+    manager: &WorktreeManager,
     id: &str,
-) -> Result<(WorktreeManager, hive_workspace::WorktreeHandle), ApiError> {
-    let root = workspace_root(state)?.to_path_buf();
-    let manager = WorktreeManager::new(root);
-    let handle = manager
+) -> Result<hive_workspace::WorktreeHandle, ApiError> {
+    manager
         .list()
         .map_err(workspace_error)?
         .into_iter()
         .find(|handle| manager.worktree_id(handle) == id)
-        .ok_or_else(|| ApiError::not_found("worktree_not_found", format!("worktree {id}")))?;
-    Ok((manager, handle))
+        .ok_or_else(|| ApiError::not_found("worktree_not_found", format!("worktree {id}")))
+}
+
+fn join_error(error: tokio::task::JoinError) -> ApiError {
+    ApiError::internal(format!("blocking task failed: {error}"))
 }
 
 fn workspace_error(error: WorkspaceError) -> ApiError {
@@ -1798,23 +1914,31 @@ fn is_diffable_tool(tool_name: &str) -> bool {
 }
 
 fn approval_diff(
-    state: &AppState,
+    workspace_root: Option<&FsPath>,
+    sandbox_dir: Option<&FsPath>,
     approval: &ApprovalRecord,
     arguments: Option<&str>,
-) -> Result<Value, ApiError> {
+) -> Value {
     if !is_diffable_tool(&approval.tool_name) {
-        return Ok(Value::Null);
+        return Value::Null;
     }
-    let Some(root) = state.workspace_root.as_deref() else {
-        return Ok(Value::Null);
-    };
     let arguments = arguments
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
         .or_else(|| serde_json::from_str::<Value>(&approval.arguments_preview).ok());
     match approval.tool_name.as_str() {
-        "fs.write" => Ok(fs_write_diff(root, arguments.as_ref())),
-        name if name.starts_with("git.") => Ok(worktree_approval_diff(root, arguments.as_ref())),
-        _ => Ok(Value::Null),
+        "fs.write" => {
+            let Some(root) = sandbox_dir.or(workspace_root) else {
+                return Value::Null;
+            };
+            fs_write_diff(root, arguments.as_ref())
+        }
+        name if name.starts_with("git.") => {
+            let Some(root) = workspace_root else {
+                return Value::Null;
+            };
+            worktree_approval_diff(root, arguments.as_ref())
+        }
+        _ => Value::Null,
     }
 }
 
