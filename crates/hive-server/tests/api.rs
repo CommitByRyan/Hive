@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
@@ -2146,4 +2147,431 @@ async fn non_node_worktree_is_listable_statusable_and_merge_returns_404() {
         json_body(response).await["error"]["code"],
         "worktree_not_owned"
     );
+}
+
+fn seeded_merge_app(
+    root: &Path,
+    node: NodeId,
+) -> (Router, Arc<Mutex<Store>>, hive_types::MissionId) {
+    let state = AppState::new(
+        Store::open_in_memory().expect("store"),
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    )
+    .with_workspace_root(root.to_path_buf());
+    let store = state.store.clone();
+    let mission_id = {
+        let mut store = store.lock().unwrap();
+        let mission = store.create_mission("m", "g", 0).expect("mission");
+        let run = store.create_run(mission.mission_id, 0).expect("run");
+        store
+            .add_node_with_id(node, mission.mission_id, run.run_id, 3, 0)
+            .expect("node");
+        mission.mission_id
+    };
+    (build_router(state), store, mission_id)
+}
+
+fn feature_worktree(root: &Path, node: NodeId) {
+    let manager = WorktreeManager::new(root.to_path_buf());
+    let handle = manager.create(node, "HEAD").expect("create");
+    std::fs::write(handle.path.join("feature.txt"), b"feature\n").expect("write");
+    git(&handle.path, &["add", "feature.txt"]);
+    git(&handle.path, &["commit", "-q", "-m", "feature"]);
+}
+
+#[tokio::test]
+async fn approving_merge_writes_tool_facts_audit_and_consumed_timestamp() {
+    use hive_types::AttemptNo;
+
+    let dir = TempDir::new("merge-audit-facts");
+    init_repo(dir.path());
+    let node = NodeId::new();
+    feature_worktree(dir.path(), node);
+    let base_head = head_sha(dir.path());
+    let (app, store, mission_id) = seeded_merge_app(dir.path(), node);
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/worktrees/{}/merge", node.prefixed()),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let approval_id = json_body(response).await["approval"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let response = app
+        .oneshot(post_json(
+            &format!("/api/approvals/{approval_id}"),
+            json!({"decision": "approve"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["merge"]["status"], "merged");
+    assert!(
+        body["approval"]["consumed_at_ms"].as_i64().is_some(),
+        "consumed_at_ms must be present after consumption: {body}"
+    );
+    assert_ne!(head_sha(dir.path()), base_head);
+
+    let store = store.lock().unwrap();
+    let states = store
+        .side_effect_states(node, AttemptNo::FIRST)
+        .expect("side effects");
+    assert_eq!(states.len(), 1);
+    assert!(matches!(states[0], hive_store::SideEffectState::Completed));
+    assert!(store.verify_tool_audit_chain().expect("audit chain"));
+    let audit = store
+        .tool_audit_entries_for_mission(mission_id)
+        .expect("audit entries");
+    assert_eq!(audit.len(), 2, "intent + result audit links: {audit:?}");
+    assert_eq!(audit[0].event_kind, "node.tool_call");
+    assert_eq!(audit[1].event_kind, "node.tool_result");
+}
+
+#[tokio::test]
+async fn concurrent_merge_approvals_have_single_winner_and_one_merge_commit() {
+    let dir = TempDir::new("merge-concurrent");
+    init_repo(dir.path());
+    let node = NodeId::new();
+    feature_worktree(dir.path(), node);
+    let base_head = head_sha(dir.path());
+    let (app, _store, _mission_id) = seeded_merge_app(dir.path(), node);
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/worktrees/{}/merge", node.prefixed()),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    let approval_id = json_body(response).await["approval"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let mut handles = Vec::new();
+    for _ in 0..10 {
+        let app = app.clone();
+        let approval_id = approval_id.clone();
+        handles.push(tokio::spawn(async move {
+            let response = app
+                .oneshot(post_json(
+                    &format!("/api/approvals/{approval_id}"),
+                    json!({"decision": "approve"}),
+                ))
+                .await
+                .unwrap();
+            (response.status(), json_body(response).await)
+        }));
+    }
+
+    let mut winners = 0;
+    for handle in handles {
+        let (status, body) = handle.await.unwrap();
+        if status == StatusCode::OK {
+            assert_eq!(body["merge"]["status"], "merged");
+            winners += 1;
+        } else {
+            let code = body["error"]["code"].as_str().unwrap_or("");
+            assert_eq!(code, "approval_not_pending");
+        }
+    }
+    assert_eq!(winners, 1);
+
+    let count = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args([
+            "rev-list",
+            "--count",
+            "--merges",
+            &format!("{base_head}..HEAD"),
+        ])
+        .output()
+        .expect("git rev-list");
+    assert!(
+        count.status.success(),
+        "rev-list failed: {}",
+        String::from_utf8_lossy(&count.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&count.stdout).trim(),
+        "1",
+        "exactly one merge commit must be written (--no-ff adds the feature commit too)"
+    );
+}
+
+#[tokio::test]
+async fn approving_merge_refuses_attempt_drift() {
+    use hive_types::AttemptNo;
+
+    let dir = TempDir::new("merge-attempt-drift");
+    init_repo(dir.path());
+    let node = NodeId::new();
+    feature_worktree(dir.path(), node);
+    let root_head = head_sha(dir.path());
+    let (app, store, _mission_id) = seeded_merge_app(dir.path(), node);
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/worktrees/{}/merge", node.prefixed()),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    let approval_id = json_body(response).await["approval"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    {
+        let mut store = store.lock().unwrap();
+        store
+            .update_node_state(node, hive_types::NodeState::Ready, 0)
+            .expect("ready");
+        store
+            .claim_node(
+                node,
+                &hive_types::LeaseToken::generate(),
+                "drift",
+                10_000,
+                AttemptNo::new(2).expect("attempt"),
+                0,
+            )
+            .expect("claim");
+    }
+
+    let response = app
+        .oneshot(post_json(
+            &format!("/api/approvals/{approval_id}"),
+            json!({"decision": "approve"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["merge"]["status"], "failed");
+    assert_eq!(body["merge"]["code"], "merge_attempt_drift");
+    assert_eq!(head_sha(dir.path()), root_head);
+}
+
+#[tokio::test]
+async fn approving_merge_refuses_lease_drift() {
+    use hive_types::{LeaseToken, NodeState};
+
+    let dir = TempDir::new("merge-lease-drift");
+    init_repo(dir.path());
+    let node = NodeId::new();
+    feature_worktree(dir.path(), node);
+    let root_head = head_sha(dir.path());
+    let (app, store, _mission_id) = seeded_merge_app(dir.path(), node);
+
+    {
+        let mut store = store.lock().unwrap();
+        store
+            .update_node_state(node, NodeState::Ready, 0)
+            .expect("ready");
+        store
+            .lease_node(node, &LeaseToken::generate(), "owner", 10_000, 0)
+            .expect("lease");
+    }
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/worktrees/{}/merge", node.prefixed()),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    let approval_id = json_body(response).await["approval"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    {
+        let mut store = store.lock().unwrap();
+        store
+            .update_node_state(node, NodeState::Ready, 0)
+            .expect("ready");
+        store
+            .lease_node(node, &LeaseToken::generate(), "owner", 10_000, 0)
+            .expect("re-lease");
+    }
+
+    let response = app
+        .oneshot(post_json(
+            &format!("/api/approvals/{approval_id}"),
+            json!({"decision": "approve"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["merge"]["status"], "failed");
+    assert_eq!(body["merge"]["code"], "merge_lease_drift");
+    assert_eq!(head_sha(dir.path()), root_head);
+}
+
+#[tokio::test]
+async fn approving_merge_refuses_dirty_worktree() {
+    let dir = TempDir::new("merge-dirty");
+    init_repo(dir.path());
+    let node = NodeId::new();
+    let manager = WorktreeManager::new(dir.path().to_path_buf());
+    let handle = manager.create(node, "HEAD").expect("create");
+    std::fs::write(handle.path.join("dirty.txt"), b"dirty").expect("dirty");
+    let (app, _store, _mission_id) = seeded_merge_app(dir.path(), node);
+
+    let response = app
+        .oneshot(post_json(
+            &format!("/api/worktrees/{}/merge", node.prefixed()),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(response).await["error"]["code"], "worktree_dirty");
+}
+
+#[tokio::test]
+async fn approving_merge_refuses_branch_change() {
+    let dir = TempDir::new("merge-branch-drift");
+    init_repo(dir.path());
+    let node = NodeId::new();
+    feature_worktree(dir.path(), node);
+    let root_head = head_sha(dir.path());
+    let (app, _store, _mission_id) = seeded_merge_app(dir.path(), node);
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/worktrees/{}/merge", node.prefixed()),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    let approval_id = json_body(response).await["approval"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let manager = WorktreeManager::new(dir.path().to_path_buf());
+    let handle = manager.find(node).expect("find").expect("handle");
+    git(&handle.path, &["checkout", "-q", "-b", "feature/renamed"]);
+
+    let response = app
+        .oneshot(post_json(
+            &format!("/api/approvals/{approval_id}"),
+            json!({"decision": "approve"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["merge"]["status"], "failed");
+    assert!(
+        matches!(
+            body["merge"]["code"].as_str(),
+            Some("merge_worktree_mismatch") | Some("worktree_not_found")
+        ),
+        "branch change must refuse the merge: {body}"
+    );
+    assert_eq!(head_sha(dir.path()), root_head);
+}
+
+#[tokio::test]
+async fn fs_write_approval_diff_uses_sandbox_not_project_root() {
+    use std::path::PathBuf;
+
+    use hive_llm::MockTransport;
+    use hive_server::RuntimeConfig;
+    use hive_store::ApprovalInput;
+    use hive_types::{AttemptNo, LeaseToken, ToolCallId};
+
+    let dir = TempDir::new("fs-write-sandbox");
+    init_repo(dir.path());
+    std::fs::write(dir.path().join("same.txt"), b"PROJECT\n").expect("project file");
+
+    let sandbox = std::env::temp_dir().join(format!(
+        "hive-server-sandbox-{}-{}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&sandbox).expect("sandbox dir");
+    std::fs::write(sandbox.join("same.txt"), b"SANDBOX\n").expect("sandbox file");
+
+    let mut store = Store::open_in_memory().expect("store");
+    let mission = store.create_mission("m", "g", 0).expect("mission");
+    let run = store.create_run(mission.mission_id, 0).expect("run");
+    let node = store
+        .add_node(mission.mission_id, run.run_id, 3, 0)
+        .expect("node");
+    let approval = store
+        .create_approval(&ApprovalInput {
+            mission_id: mission.mission_id,
+            run_id: Some(run.run_id),
+            node_id: node.node_id,
+            session_id: None,
+            tool_call_id: ToolCallId::new(),
+            tool_name: "fs.write".to_owned(),
+            tool_version: 1,
+            request_hash: "sandbox-write".to_owned(),
+            arguments_preview: json!({"path": "same.txt", "content": "SANDBOX\nadded\n"})
+                .to_string(),
+            policy_version: "v1".to_owned(),
+            attempt_no: AttemptNo::FIRST,
+            lease_token: LeaseToken::generate(),
+            expires_at_ms: hive_store::now_ms() + 60_000,
+        })
+        .expect("approval");
+
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    )
+    .with_workspace_root(dir.path().to_path_buf())
+    .with_runtime(
+        PathBuf::from("db.sqlite"),
+        RuntimeConfig {
+            sandbox_dir: sandbox.clone(),
+            ..RuntimeConfig::default()
+        },
+        Arc::new(MockTransport::default()),
+    );
+    let app = build_router(state);
+
+    let response = app
+        .oneshot(get(&format!("/api/approvals/{}", approval.approval_id)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["diff"]["path"], "same.txt");
+    let patch = body["diff"]["patch"].as_str().unwrap_or_default();
+    assert!(
+        patch.contains("SANDBOX"),
+        "diff must read the sandbox file, not the project root: {patch}"
+    );
+    assert!(
+        !patch.contains("PROJECT"),
+        "diff must not fall back to the project root: {patch}"
+    );
+
+    let _ = std::fs::remove_dir_all(&sandbox);
 }
