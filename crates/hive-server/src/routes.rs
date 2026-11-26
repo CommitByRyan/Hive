@@ -679,6 +679,15 @@ pub async fn decide_approval(
     } else {
         Value::Null
     };
+    let approval = if merge.is_null() {
+        approval
+    } else {
+        let store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        store
+            .get_approval(approval.approval_id)
+            .map_err(ApiError::store)?
+            .unwrap_or(approval)
+    };
     Ok(json_response(
         StatusCode::OK,
         json!({
@@ -945,6 +954,37 @@ fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result
         Ok(args) => args,
         Err(message) => return Ok(merge_failure("merge_approval_invalid", message)),
     };
+    let _gate = MERGE_EXECUTION_GATE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let node = {
+        let store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        store.get_node(approval.node_id).map_err(ApiError::store)?
+    };
+    let Some(node) = node else {
+        return Ok(merge_failure(
+            "merge_node_not_found",
+            format!("node {} no longer exists", approval.node_id),
+        ));
+    };
+    if node.attempt_no != approval.attempt_no {
+        return Ok(merge_failure(
+            "merge_attempt_drift",
+            format!(
+                "node attempt moved from {} to {}; request a new merge approval",
+                approval.attempt_no.get(),
+                node.attempt_no.get()
+            ),
+        ));
+    }
+    if let Some(lease_token) = node.lease_token.as_ref() {
+        if lease_token != &approval.lease_token {
+            return Ok(merge_failure(
+                "merge_lease_drift",
+                "node lease changed since the merge approval was created",
+            ));
+        }
+    }
     if args.target_ref != "HEAD" {
         return Ok(merge_failure(
             "merge_target_unsupported",
@@ -1004,6 +1044,34 @@ fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result
         ));
     }
 
+    let consumed = {
+        let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        store.consume_approval(
+            approval.approval_id,
+            approval.tool_call_id,
+            &approval.request_hash,
+            approval.attempt_no,
+            &approval.lease_token,
+            hive_store::now_ms(),
+        )
+    };
+    match consumed {
+        Ok(_) => {}
+        Err(hive_store::StoreError::ApprovalReplayed(message)) => {
+            return Ok(merge_failure("merge_approval_replayed", message))
+        }
+        Err(hive_store::StoreError::ApprovalConflict(message)) => {
+            return Ok(merge_failure("merge_approval_not_consumable", message))
+        }
+        Err(hive_store::StoreError::StaleExecution) => {
+            return Ok(merge_failure(
+                "merge_approval_stale",
+                "approval no longer matches the node execution",
+            ))
+        }
+        Err(error) => return Err(ApiError::store(error)),
+    }
+
     append_merge_event(
         state,
         approval,
@@ -1016,16 +1084,11 @@ fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result
         }),
     )?;
 
-    let outcome = {
-        let _gate = MERGE_EXECUTION_GATE
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        manager.merge(
-            &args.target_ref,
-            &args.branch,
-            &format!("merge: {} (approval {})", args.branch, approval.approval_id),
-        )
-    };
+    let outcome = manager.merge(
+        &args.target_ref,
+        &args.branch,
+        &format!("merge: {} (approval {})", args.branch, approval.approval_id),
+    );
 
     match outcome {
         Ok(MergeOutcome::Merged { commit }) => {

@@ -54,6 +54,10 @@ Review 模式需要只读查看已注册 worktree 的列表、`git status` 摘�
   先校验 owning node、branch、worktree 清洁度与 `base_revision` 未漂移，再在进程内串行
   调用 `WorktreeManager::merge`；执行前写 `node.tool_call`（intent），执行后写
   `node.tool_result`（ok/conflict/error），两者都走 `append_event` 并广播。
+- 校验、审批消费、intent、merge、result 全部在同一把进程内互斥锁内完成；执行前用
+  `consume_approval` 原子消费审批（同时核对 tool_call_id/request_hash/attempt/lease），
+  因此并发审批不会在漂移检查后交错，重放会被 `merge_approval_replayed` 拒绝。若 node
+  已有租约，租约或 attempt 与审批不一致时返回 `merge_lease_drift` / `merge_attempt_drift`。
 - 响应新增 `merge` 字段：`{"status":"merged","commit":...}`、
   `{"status":"conflicts","paths":[...]}` 或 `{"status":"failed","code":...}`。审批决定本身
   已落地，merge 失败不回滚审批；调用方修复冲突/脏工作区后重新发起 merge 审批。
