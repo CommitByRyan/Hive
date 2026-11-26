@@ -103,8 +103,16 @@ async fn main() {
     );
     let transport: Option<Arc<dyn hive_llm::ChatTransport + Send + Sync>> =
         transport.map(|transport| transport as Arc<dyn hive_llm::ChatTransport + Send + Sync>);
-    let mut state =
-        AppState::new(store, catalog, mode, host.clone(), actual_port).with_token(token);
+    let workspace_root = match resolve_workspace_root() {
+        Ok(root) => root,
+        Err(error) => {
+            eprintln!("failed to resolve worktree root: {error}");
+            std::process::exit(1);
+        }
+    };
+    let mut state = AppState::new(store, catalog, mode, host.clone(), actual_port)
+        .with_token(token)
+        .with_workspace_root(workspace_root);
     if let Some(transport) = transport {
         state = state.with_runtime(
             db_path.clone(),
@@ -134,6 +142,10 @@ async fn main() {
         std::process::exit(1);
     }
     eprintln!("hive-server stopped");
+}
+
+fn resolve_workspace_root() -> std::io::Result<PathBuf> {
+    std::env::current_dir()
 }
 
 async fn serve_until_shutdown(
@@ -418,6 +430,16 @@ mod tests {
         assert!(loaded.contains("qoder-cn/hmodel"));
         assert!(loaded.supports_reasoning_level("qoder-cn/hmodel", "max"));
         assert!(!loaded.supports_reasoning_level("qoder-cn/hmodel", "xhigh"));
+    }
+
+    #[test]
+    fn production_workspace_root_uses_project_root_not_sandbox() {
+        let root = resolve_workspace_root().expect("current dir");
+        assert_eq!(root, std::env::current_dir().expect("current dir"));
+        assert_ne!(
+            root.file_name().and_then(|name| name.to_str()),
+            Some("sandbox")
+        );
     }
 
     #[tokio::test]

@@ -81,10 +81,9 @@ Review 模式需要只读查看已注册 worktree 的列表、`git status` 摘�
 
 ## 已知占位（生产接线待 H00 裁决）
 
-- `AppState::workspace_root` 当前接 `RuntimeConfig::sandbox_dir`（默认 `<project>/sandbox`），
-  不是 git 项目根，因此生产环境 `/api/worktrees` 会去列 `<project>/sandbox/.hive/worktrees`。
-  本 ADR 不为此扩大 `hive-config` 范围；生产 worktree 的真实来源/项目根接线待 H00 裁决后
-  再落地，本阶段不声称生产可用。
+- 生产 worktree 根接线已修：`main.rs` 用 `std::env::current_dir()`（与 `Config::load()` 同源）
+  设置 `with_workspace_root`，`with_runtime` 不再覆盖显式设置的 worktree 根，也不再以
+  `sandbox_dir` 冒充。测试继续用显式临时根。
 - git 命令（`list`/`status`/`diff`/`approval_diff`）在 async handler 内同步执行，会阻塞
   axum 工作线程。低并发本地 Review 可接受，但本阶段未引入 `spawn_blocking`，不声称并发
   安全；是否改为阻塞专用线程池待后续阶段处理。

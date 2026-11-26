@@ -122,7 +122,6 @@ impl AppState {
     ) -> Self {
         self.db_path = Some(db_path);
         self.node_slots = Arc::new(Semaphore::new(config.global_max_parallel.max(1)));
-        self.workspace_root = Some(config.sandbox_dir.clone());
         self.runtime_config = Some(config);
         self.transport = Some(transport);
         self
@@ -442,5 +441,21 @@ mod tests {
             LlmError::UnsupportedReasoningEffort { level, .. } if level == "xhigh"
         ));
         assert_eq!(gateway.transport().request_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn explicit_workspace_root_survives_with_runtime() {
+        use hive_llm::MockTransport;
+
+        let explicit = std::env::temp_dir().join("b04-explicit-workspace-root");
+        let state = state().with_workspace_root(explicit.clone()).with_runtime(
+            PathBuf::from("db.sqlite"),
+            RuntimeConfig {
+                sandbox_dir: PathBuf::from("sandbox"),
+                ..RuntimeConfig::default()
+            },
+            Arc::new(MockTransport::default()),
+        );
+        assert_eq!(state.workspace_root.as_deref(), Some(explicit.as_path()));
     }
 }
