@@ -2,21 +2,21 @@
 
 > 桌面子项目唯一看板。由 H00-D 维护；H00-D 只改本文件与 `docs/desktop/ORCHESTRATION.md`，不改根 `WHITEBOARD.md`。
 > 所有桌面实现对话开工前先读本文件、`docs/desktop/ORCHESTRATION.md` 与根 `AGENTS.md`。
-> 最近更新：2026-11-26（F01 已合并，W1 完成；F02/F03 已创建）
+> 最近更新：2026-11-26（F01/F02 已合并；F03 active）
 
 ## 0. 结论先行
 
 Hive Desktop = Rust 后端（复用现有 `hive-server`/执行内核）+ Tauri 2 + React 19 + TypeScript。不是 Electron，不是浏览器套壳。
 前端定位：Codex 式本地多 Agent 操作台，三模式 Thread（Mission 对话）/ Plan（DAG/Agent）/ Review（diff/worktree/审批）。
-W0（F00 契约 + B01 transcript/模型目录）、W1（B02 + F01）、W2 后端（B03/B05D/B06/B05）均已合并。B06 已交付真实 Magpie 目录、`reasoning_effort` 贯通和默认 fail-closed 校验（`c156b32`，408 passed / 1 ignored）。B05 已交付 `40acc8d..c40fe5e`（7 个提交），独立审计 verdict `pass`（P0/P1=0），已合入 main `6b3e28c..1fe4995`，主仓复验 433 passed / 1 ignored。F01 已合入 main `00a34e7`（Tauri 壳、IPC 桩、sidecar 骨架；GNU 构建通过并真实拉起窗口），W1 完成；F02/F03 已由 H00 放行并创建，使用项目内 npm（仅 `desktop/`），无需 MSVC。
+W0（F00 契约 + B01 transcript/模型目录）、W1（B02 + F01）、W2 后端（B03/B05D/B06/B05）均已合并。B06 已交付真实 Magpie 目录、`reasoning_effort` 贯通和默认 fail-closed 校验（`c156b32`，408 passed / 1 ignored）。B05 已交付 `40acc8d..c40fe5e`（7 个提交），独立审计 verdict `pass`（P0/P1=0），已合入 main `6b3e28c..1fe4995`，主仓复验 433 passed / 1 ignored。F01 已合入 main `00a34e7`（Tauri 壳、IPC 桩、sidecar 骨架；GNU 构建通过并真实拉起窗口），W1 完成；F02 已合入 main `cd8b902`（设计系统 17 files；`npm run build` exit 0），F03 数据层 active。前端使用项目内 npm（仅 `desktop/`），无需 MSVC。
 
 ## 1. 当前基线
 
 - 仓库：`D:\Downloads\24096\Documents\AAA_codex_code\Hive`
-- 代码基线：`00a34e7`（F01 合并后）；白板/编排文档提交另计，以 `git log -1` 为准。
+- 代码基线：`cd8b902`（F02 合并后）；白板/编排文档提交另计，以 `git log -1` 为准。
 - Rust workspace + HTTP/SSE + 极简 Web 控制台；SQLite schema V7（B01 已加 `agent_messages`），事件 schema V1，Handoff schema V1。
 - 远端 `origin=https://github.com/CommitByRyan/Hive.git`；`origin/main=38a7fa5`（0.1.2 已推送）。
-- main 领先 `origin/main` 42 个提交（截至 F01 合并；W0/W1/W2 实现、`docs/desktop/` 编排、PROTOCOL 收口、B05D/ADR、B06、B05、B04、F01；白板记录提交另计），未 push。
+- main 领先 `origin/main` 43 个提交（截至 F02 合并；W0/W1/W2 实现、`docs/desktop/` 编排、PROTOCOL 收口、B05D/ADR、B06、B05、B04、F01、F02；白板记录提交另计），未 push。
 - 本机 Magpie 网关 `http://127.0.0.1:3425/v1`；`auto/*` 组 9 个模型，`workbuddy/*`/`workbuddy-ai/*`/`qoder-cn/*` 为固定路由备选。
 
 ## 2. 后端缺口（桌面必须补齐，不假设已有）
@@ -40,7 +40,7 @@ W0（F00 契约 + B01 transcript/模型目录）、W1（B02 + F01）、W2 后端
 | B05D | Server 运行时设计（只写文档） | `docs/design/B05-server-runtime.md`（planner 协议、执行循环、恢复/取消、delta 接线、验收） | `auto/deepseek-v4-pro` xhigh | B03 合并后 | W2 设计 |
 | B04 | Review 后端 | worktree 列表/状态、diff、merge preview/apply、approval diff 上下文 | `auto/deepseek-v4-pro` xhigh | B03 与 B05 合并后（共享 hive-server） | W3 |
 | F01 | Tauri 壳（已合并） | 新建 `desktop/`（Tauri 2 + React 19 + TS + IPC） | `auto/glm-5.3` high | F00（契约）；Tauri↔Hive 联调归 F03 | W1 done |
-| F02 | 设计系统 | `desktop/src/design/`（token、组件、布局） | `auto/glm-5.3` high | F00 | W2 |
+| F02 | 设计系统（已合并） | `desktop/src/design/`（token、组件、布局） | `auto/glm-5.3` high | F00 | W2 done |
 | F03 | 数据层 | `desktop/src/data/`（API client、SSE 重连、状态） | `auto/deepseek-v4.1-flash` high | F00、B02、B05（delta 生产者） | W2 active |
 | F04 | Mission 时间线（Thread） | `desktop/src/views/thread/` | `auto/glm-5.3` high | F02、F03 | W4 |
 | F05 | DAG/Agent（Plan） | `desktop/src/views/plan/` | `auto/glm-5.3` high | F02、F03 | W4 |
@@ -97,7 +97,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 |---|---|---|
 | W0 | F00 + B01 | F00 main 单文件产出；B01 独立 worktree |
 | W1 | B02 + F01 | 均已合并；F01 `00a34e7` |
-| W2 | B03 done → B05D done → B06 done → B05 done + F02/F03 | 后端均已合并；F02/F03 已创建、active |
+| W2 | B03 done → B05D done → B06 done → B05 done + F02/F03 | 后端均已合并；F02 已合并，F03 active |
 | W3 | B04 done + B04H active | B04 已合并；B04H 审计闭环进行中 |
 | W4 | F04 + F05 | 双前端写者（需 F02+F03） |
 | W5 | F06 + F07 | 双前端写者（F06 需 B04） |
@@ -140,7 +140,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | B04 Review 后端 | `01a21358-91c1-73e3-bfd3-6ad8218ad7a2` | `auto/deepseek-v4-pro` xhigh；修复/复审 H00 + `auto/kimi-k3.1-pro` high | worktree/status/diff/merge preview→approval/approval diff；approve 后真实 merge（互斥/消费/漂移校验/工具事件）；`hive-workspace` 读侧 + `hive-server` 路由；不改 schema | `C:\Users\24096\.codex\worktrees\b04a\Hive`，`427013f..1c6c2fa` | done, merged `fff2966..8fc3be6`, verified 454/1; audit pass P0/P1=0 |
 | B04H 审计闭环 | `01a21551-def3-76c1-8029-3f9f3037d4cf` | `auto/deepseek-v4-pro` xhigh | `hive-server`（routes/state/lib）、必要时 `hive-workspace`、`hive-store` 审计辅助、ADR 0011；merge 审计链、`fs.write` 生产根、git/diff `spawn_blocking`、并发/漂移测试 | `C:\Users\24096\.codex\worktrees\e0ef\Hive`，分支 `codex/b04h-audit-hardening`，基线 `8964850` | active |
 | F01 Tauri 壳（W1） | `01a21551-a162-7051-8f8c-c9691bea2b0a` | `auto/glm-5.3` high | 新建 `desktop/`（Tauri 2 + React 19 + TS + Vite）、IPC 桩、sidecar 骨架；不接 health/state | worktree `c46d7ab` → main `00a34e7` | done, merged; npm build exit 0（Vite 30 modules）；GNU cargo build release exit 0；release exe 拉起 `Hive Desktop` 窗口 Responding=True；sidecar 仍占位 |
-| F02 设计系统（W2） | `01a21570-fd25-73d1-ad53-91c298f5bf7f` | `auto/glm-5.3` high | `desktop/src/design/**` + `desktop/src/design.css`；token、基础组件、AppShell/Sidebar/WorkspaceLayout、preview；不接业务数据 | `C:\Users\24096\.codex\worktrees\f850\Hive`，分支 `codex/f02-design-system`，基线 `f73b0c8` | active |
+| F02 设计系统（W2） | `01a21570-fd25-73d1-ad53-91c298f5bf7f` | `auto/glm-5.3` high | `desktop/src/design/**` + `desktop/src/design.css`；token、基础组件、AppShell/Sidebar/WorkspaceLayout、preview；不接业务数据 | worktree `46d682d` → main `cd8b902` | done, merged; npm build exit 0（tsc + Vite 30 modules）；tsc --build exit 0；17 files/1325 insertions；preview 未挂载、未做视觉走查 |
 | F03 数据层（W2） | `01a21571-136c-70c2-86bf-f49dda65a7ca` | `auto/deepseek-v4.1-flash` high | `desktop/src/data/**`；typed API client、SSE 重连、内存 store、错误/超时/abort；Vitest + 真实 server 联调 | `C:\Users\24096\.codex\worktrees\28ef\Hive`，分支 `codex/f03-data-layer`，基线 `f73b0c8` | active（detached 已纠正） |
 
 - B01 worktree：`C:\Users\24096\.codex\worktrees\dbfe\Hive`（detached HEAD，基线 `5efd2bd`）。
@@ -152,7 +152,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 - B04 worktree：`C:\Users\24096\.codex\worktrees\b04a\Hive`（分支 `codex/b04-review-backend`，基线 `427013f`，HEAD `1c6c2fa`，已合并）。
 - F01 worktree：`C:\Users\24096\.codex\worktrees\eb5e\Hive`（分支 `codex/f01-tauri-shell`，基线 `8964850`，HEAD `c46d7ab`，已合并）。
 - B04H worktree：`C:\Users\24096\.codex\worktrees\e0ef\Hive`（分支 `codex/b04h-audit-hardening`，基线 `8964850`，active）。
-- F02 worktree：`C:\Users\24096\.codex\worktrees\f850\Hive`（分支 `codex/f02-design-system`，基线 `f73b0c8`，active）。
+- F02 worktree：`C:\Users\24096\.codex\worktrees\f850\Hive`（分支 `codex/f02-design-system`，基线 `f73b0c8`，HEAD `46d682d`，已合并）。
 - F03 worktree：`C:\Users\24096\.codex\worktrees\28ef\Hive`（分支 `codex/f03-data-layer`，基线 `f73b0c8`；初始 detached，已要求切分支）。
 - W0 派发基线 commit：`5efd2bd`（docs/desktop 白板与编排手册）。
 - W0 合并后 main：`f42e9b3`；`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored（hive-llm Magpie smoke）。
@@ -163,6 +163,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 - B05 合并后 main：`1fe4995`；worktree `c40fe5e`；独立审计 `pass`（P0/P1=0）；`scripts/verify.ps1` → `All checks passed`，433 passed / 1 ignored。
 - B04 合并后 main：`8fc3be6`；worktree `1c6c2fa`；两轮独立审计后 `pass`（P0/P1=0）；`scripts/verify.ps1` → `All checks passed`，454 passed / 1 ignored（审计报告记 451）。
 - F01 合并后 main：`00a34e7`；worktree `c46d7ab`；`desktop/` 32 files / 7069 insertions；`npm run build` → exit 0（Vite 30 modules）；GNU `cargo build --release` → exit 0；release exe 真实拉起 `Hive Desktop` 窗口 Responding=True；无 `/api/health`、`/api/state` 调用；token 仅 `token_configured` 布尔。
+- F02 合并后 main：`cd8b902`；worktree `46d682d`；`desktop/src/design/` 17 files / 1325 insertions；`npm run build` → exit 0（tsc + Vite 30 modules）；`npx tsc --build` → exit 0；token 覆盖 Mission/Run/Node/Approval 契约枚举；preview 未挂载、未做视觉走查。
 
 ## 10. 阻塞与决策
 
@@ -185,6 +186,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | Tauri Windows 原生构建缺 MSVC（只有 stable-x86_64-pc-windows-gnu，cl.exe/link.exe 未找到） | F01 已证明 GNU 可构建壳/窗口；安装包、签名、Windows 安装器等后续阶段仍需 MSVC/工具授权 | H00/用户 |
 | npm install 需先报批 | 已批准 `desktop/` 内项目级 npm；全局包仍禁止 | H00 已批 |
 | F01 已创建并合并（`00a34e7`） | H00 批准 `desktop/` 内项目级 npm；MSVC 未安装，GNU 工具链已证明可构建并拉起壳 | H00/用户 |
+| F02 preview 未挂载到应用，未做浏览器视觉走查/WCAG 实测 | 仅 tsc 类型检查与构建通过；视觉/键盘验收留给 F04+ 或 F08 QA | 后续阶段 |
 | `docs/PROTOCOL.md` §10 需补 V7 行（B01 已写 ADR 0007，未碰 PROTOCOL） | 仍待 H00 收口 | H00 |
 | transcript 响应多一个 `next_turn_offset` 附加字段（§4.2 未列，F03 可忽略或使用） | 良性附加，是否要求移除由 H00 定 | H00 |
 | EventKind 反序列化用“首个 `_` → `.`”兼容旧 snake_case | 未来若事件 domain 名含下划线（如 `agent_session.created`）会歧义；新增事件时须约束 domain 为单词或改显式映射 | H00 裁决/后续 ADR |
