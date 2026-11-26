@@ -1983,6 +1983,52 @@ impl Store {
         Ok(true)
     }
 
+    /// Read-only projection of the tool audit chain for one Mission, used by
+    /// the Review merge path to assert that intent/result audit links were
+    /// written without opening a second writer.
+    pub fn tool_audit_entries_for_mission(
+        &self,
+        mission_id: MissionId,
+    ) -> StoreResult<Vec<ToolAuditRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT audit_id, tool_call_id, event_kind, record_json, prev_hash, entry_hash, created_at_ms FROM tool_audit WHERE mission_id = ?1 ORDER BY audit_id ASC",
+        )?;
+        let rows = stmt.query_map(params![mission_id.to_string()], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                audit_id,
+                tool_call_id,
+                event_kind,
+                record_json,
+                prev_hash,
+                entry_hash,
+                created_at_ms,
+            ) = row?;
+            out.push(ToolAuditRecord {
+                audit_id,
+                mission_id,
+                tool_call_id: ToolCallId::parse(&tool_call_id)?,
+                event_kind,
+                record: serde_json::from_str(&record_json)?,
+                prev_hash,
+                entry_hash,
+                created_at_ms,
+            });
+        }
+        Ok(out)
+    }
+
     pub fn expire_overdue_approvals(&mut self, now_ms: i64) -> StoreResult<Vec<ApprovalRecord>> {
         let tx = self
             .conn
@@ -2704,88 +2750,55 @@ impl Store {
         if current.state.is_terminal() {
             return Err(StoreError::StaleExecution);
         }
-        if let Some(event_node) = event.node_id {
-            if event_node != node_id {
-                return Err(StoreError::Conflict(format!(
-                    "event node {event_node} does not match {node_id}"
-                )));
-            }
-        }
-        if let Some(event_attempt) = event.attempt_no {
-            if event_attempt != guard.attempt_no {
-                return Err(StoreError::Conflict(
-                    "event attempt_no does not match lease guard".to_owned(),
-                ));
-            }
-        }
+        check_tool_event_matches_node(node_id, guard.attempt_no, event)?;
 
-        match event.kind {
-            EventKind::NodeToolCall => {
-                let (tool_call_id, tool_name, tool_version, request_hash) =
-                    tool_event_fields(event)?;
-                deduct_budget_on(
-                    &tx,
-                    "node",
-                    &node_id.to_string(),
-                    BudgetDimension::ToolCalls,
-                    1,
-                    now_ms,
-                )?;
-                tx.execute(
-                    "INSERT INTO tool_calls (tool_call_id, mission_id, run_id, node_id, session_id, tool_name, tool_version, request_hash, attempt_no, lease_token, state, summary, truncated, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'intent', '', 0, ?11, ?11)",
-                    params![
-                        tool_call_id,
-                        event.mission_id.to_string(),
-                        event.run_id.map(|id| id.to_string()),
-                        node_id.to_string(),
-                        event.session_id.map(|id| id.to_string()),
-                        tool_name,
-                        tool_version,
-                        request_hash,
-                        guard.attempt_no.get(),
-                        guard.lease_token.as_str(),
-                        now_ms,
-                    ],
-                )?;
-            }
-            EventKind::NodeToolStarted => {
-                let tool_call_id = tool_call_id_from(event)?;
-                tx.execute(
-                    "UPDATE tool_calls SET state = 'started', updated_at_ms = ?1 WHERE tool_call_id = ?2 AND node_id = ?3",
-                    params![now_ms, tool_call_id, node_id.to_string()],
-                )?;
-            }
-            EventKind::NodeToolResult => {
-                let tool_call_id = tool_call_id_from(event)?;
-                let status = event
-                    .payload
-                    .get("status")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("ok");
-                let state = if status == "ok" {
-                    "completed"
-                } else {
-                    "failed"
-                };
-                let summary = event
-                    .payload
-                    .get("summary")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("");
-                let truncated = event
-                    .payload
-                    .get("truncated")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                tx.execute(
-                    "UPDATE tool_calls SET state = ?1, summary = ?2, truncated = ?3, updated_at_ms = ?4 WHERE tool_call_id = ?5 AND node_id = ?6",
-                    params![state, summary, truncated as i64, now_ms, tool_call_id, node_id.to_string()],
-                )?;
-            }
-            _ => {}
-        }
+        let envelope = append_tool_event_on(
+            &tx,
+            node_id,
+            guard.attempt_no,
+            &guard.lease_token,
+            event,
+            now_ms,
+        )?;
+        tx.commit()?;
+        Ok(envelope)
+    }
 
-        let envelope = insert_event(&tx, event)?;
+    /// Append a tool lifecycle event for an approval-driven execution that
+    /// may run without a live node lease and after the owning node reached a
+    /// terminal state (the Review merge path is such a case).
+    ///
+    /// It maintains the same `tool_calls` fact row and `tool_calls` budget
+    /// counter as [`Self::append_tool_event`], but validates the attempt
+    /// number and — only when the node still holds a lease — the lease token.
+    /// A node without an active lease accepts the caller-supplied token, which
+    /// is recorded in the fact row for diagnostics. This is the transactional
+    /// equivalent of [`Self::append_tool_event`] for approval-bound tool
+    /// calls whose owning attempt is no longer the active executor lease.
+    pub fn append_approval_tool_event(
+        &mut self,
+        node_id: NodeId,
+        attempt_no: AttemptNo,
+        lease_token: &LeaseToken,
+        event: &EventInput,
+        now_ms: i64,
+    ) -> StoreResult<EventEnvelope> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = query_node(&tx, node_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("node {node_id}")))?;
+        if current.attempt_no != attempt_no {
+            return Err(StoreError::StaleExecution);
+        }
+        if let Some(current_lease) = current.lease_token.as_ref() {
+            if current_lease != lease_token {
+                return Err(StoreError::StaleExecution);
+            }
+        }
+        check_tool_event_matches_node(node_id, attempt_no, event)?;
+
+        let envelope = append_tool_event_on(&tx, node_id, attempt_no, lease_token, event, now_ms)?;
         tx.commit()?;
         Ok(envelope)
     }
@@ -5050,6 +5063,109 @@ fn parse_routine(
         created_at_ms,
         updated_at_ms,
     })
+}
+
+fn check_tool_event_matches_node(
+    node_id: NodeId,
+    attempt_no: AttemptNo,
+    event: &EventInput,
+) -> StoreResult<()> {
+    if let Some(event_node) = event.node_id {
+        if event_node != node_id {
+            return Err(StoreError::Conflict(format!(
+                "event node {event_node} does not match {node_id}"
+            )));
+        }
+    }
+    if let Some(event_attempt) = event.attempt_no {
+        if event_attempt != attempt_no {
+            return Err(StoreError::Conflict(
+                "event attempt_no does not match execution attempt".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Maintain the `tool_calls` fact row, deduct the `tool_calls` budget for the
+/// intent event, and insert the event envelope inside an already-open
+/// transaction. Shared by the lease-guarded [`Store::append_tool_event`] and
+/// the approval-bound [`Store::append_approval_tool_event`] so both paths keep
+/// the same fact/budget/event invariants.
+fn append_tool_event_on(
+    conn: &Connection,
+    node_id: NodeId,
+    attempt_no: AttemptNo,
+    lease_token: &LeaseToken,
+    event: &EventInput,
+    now_ms: i64,
+) -> StoreResult<EventEnvelope> {
+    match event.kind {
+        EventKind::NodeToolCall => {
+            let (tool_call_id, tool_name, tool_version, request_hash) = tool_event_fields(event)?;
+            deduct_budget_on(
+                conn,
+                "node",
+                &node_id.to_string(),
+                BudgetDimension::ToolCalls,
+                1,
+                now_ms,
+            )?;
+            conn.execute(
+                "INSERT INTO tool_calls (tool_call_id, mission_id, run_id, node_id, session_id, tool_name, tool_version, request_hash, attempt_no, lease_token, state, summary, truncated, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'intent', '', 0, ?11, ?11)",
+                params![
+                    tool_call_id,
+                    event.mission_id.to_string(),
+                    event.run_id.map(|id| id.to_string()),
+                    node_id.to_string(),
+                    event.session_id.map(|id| id.to_string()),
+                    tool_name,
+                    tool_version,
+                    request_hash,
+                    attempt_no.get(),
+                    lease_token.as_str(),
+                    now_ms,
+                ],
+            )?;
+        }
+        EventKind::NodeToolStarted => {
+            let tool_call_id = tool_call_id_from(event)?;
+            conn.execute(
+                "UPDATE tool_calls SET state = 'started', updated_at_ms = ?1 WHERE tool_call_id = ?2 AND node_id = ?3",
+                params![now_ms, tool_call_id, node_id.to_string()],
+            )?;
+        }
+        EventKind::NodeToolResult => {
+            let tool_call_id = tool_call_id_from(event)?;
+            let status = event
+                .payload
+                .get("status")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("ok");
+            let state = if status == "ok" {
+                "completed"
+            } else {
+                "failed"
+            };
+            let summary = event
+                .payload
+                .get("summary")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let truncated = event
+                .payload
+                .get("truncated")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            conn.execute(
+                "UPDATE tool_calls SET state = ?1, summary = ?2, truncated = ?3, updated_at_ms = ?4 WHERE tool_call_id = ?5 AND node_id = ?6",
+                params![state, summary, truncated as i64, now_ms, tool_call_id, node_id.to_string()],
+            )?;
+        }
+        _ => {}
+    }
+
+    insert_event(conn, event)
 }
 
 fn insert_event(conn: &Connection, input: &EventInput) -> StoreResult<EventEnvelope> {
