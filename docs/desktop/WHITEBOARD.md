@@ -137,7 +137,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | B05D Server 运行时设计 | `01a211e1-0d30-7f71-ba2e-3d525c1b2ae0` | `auto/deepseek-v4-pro` xhigh（生成）；H00 收口用 HungerG max | 只写 `docs/design/B05-server-runtime.md`；不写代码、不跑 cargo | worktree `a25d` `f6b9f1a` → main `3527692`；H00 `09800eb`；ADR 0010 | done, design accepted |
 | B06 模型策略与真实目录 | `01a21292-01dc-7a10-9460-545f221ad338` | `qoder-cn/hmodel` max | `ModelCatalog` 真实加载、`ChatRequest/AgentSpec/NodeSpec` effort、执行前 fail-closed 校验；不改 schema | worktree `310aeea` → main `c156b32` | done, merged, verified 408/1 |
 | B05 Server 执行运行时 | `01a212ba-6539-7ec2-89b8-fb6d1f1e9f3b` | 首发 `qoder-cn/hmodel` max；后续 `auto/deepseek-v4-pro` xhigh | `hive-server` 驱动 executor/runner、planner、`delta_tx` 生产者；必须走 `AppState::model_gateway` | `.codex/worktrees/b05a/Hive`，`40acc8d..c40fe5e` | done, merged `6b3e28c..1fe4995`, verified 433/1; audit pass P0/P1=0 |
-| B04 Review 后端 | `01a21358-91c1-73e3-bfd3-6ad8218ad7a2` | `auto/deepseek-v4-pro` xhigh | worktree/status/diff/merge preview→approval/approval diff；`hive-workspace` 读侧 + `hive-server` 路由；不改 schema | `C:\Users\24096\.codex\worktrees\b04a\Hive`，基线 `427013f` | active |
+| B04 Review 后端 | `01a21358-91c1-73e3-bfd3-6ad8218ad7a2` | `auto/deepseek-v4-pro` xhigh；修复/复审 H00 + `auto/kimi-k3.1-pro` high | worktree/status/diff/merge preview→approval/approval diff；approve 后真实 merge（互斥/消费/漂移校验/工具事件）；`hive-workspace` 读侧 + `hive-server` 路由；不改 schema | `C:\Users\24096\.codex\worktrees\b04a\Hive`，`427013f..1c6c2fa` | done, merged `fff2966..8fc3be6`, verified 454/1; audit pass P0/P1=0 |
 | F01 Tauri 壳（W1） | — | `auto/glm-5.3` high | `desktop/` 窗口/IPC 桩/sidecar 骨架 | — | blocked-on-user（npm/MSVC 授权前不创建） |
 
 - B01 worktree：`C:\Users\24096\.codex\worktrees\dbfe\Hive`（detached HEAD，基线 `5efd2bd`）。
@@ -146,7 +146,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 - B05D worktree：`C:\Users\24096\.codex\worktrees\a25d\Hive`（detached HEAD，基线 `9df0944`；只写设计文档）。
 - B06 worktree：`C:\Users\24096\.codex\worktrees\37c6\Hive`（detached HEAD `310aeea`，基线 `83a0068`，已交付）。
 - B05 worktree：`C:\Users\24096\.codex\worktrees\b05a\Hive`（分支 `codex/b05-server-runtime`，基线 `40acc8d`，HEAD `c40fe5e`，已合并）。
-- B04 worktree：`C:\Users\24096\.codex\worktrees\b04a\Hive`（分支 `codex/b04-review-backend`，基线 `427013f`，进行中）。
+- B04 worktree：`C:\Users\24096\.codex\worktrees\b04a\Hive`（分支 `codex/b04-review-backend`，基线 `427013f`，HEAD `1c6c2fa`，已合并）。
 - W0 派发基线 commit：`5efd2bd`（docs/desktop 白板与编排手册）。
 - W0 合并后 main：`f42e9b3`；`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored（hive-llm Magpie smoke）。
 - B02 合并后 main：`8bb339f`；`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。
@@ -154,6 +154,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 - B03 合并后 main：`378dce8`；worktree 独立 `test --workspace` 与 `verify.ps1` 均通过（393 passed / 1 ignored），main 合并后 `verify.ps1` 复跑通过；真实进程验证 port=35297、live=200、无 token=401、有 token=200、Tauri Origin 放行、写端点无 token=401、Ctrl-C 退出。
 - B06 合并后 main：`c156b32`；worktree `310aeea`；`scripts/verify.ps1` → `All checks passed`，408 passed / 1 ignored；独立审计 P0/P1/P2 清零。
 - B05 合并后 main：`1fe4995`；worktree `c40fe5e`；独立审计 `pass`（P0/P1=0）；`scripts/verify.ps1` → `All checks passed`，433 passed / 1 ignored。
+- B04 合并后 main：`8fc3be6`；worktree `1c6c2fa`；两轮独立审计后 `pass`（P0/P1=0）；`scripts/verify.ps1` → `All checks passed`，454 passed / 1 ignored（审计报告记 451）。
 
 ## 10. 阻塞与决策
 
@@ -183,6 +184,9 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | pause 只改 mission/run 状态，不停止在途 Node | 已由 B05 验证：node 边界暂停，在途节点跑完后停在循环轮询，resume 续跑 | done |
 | B05 retry 在 mission 仍有活跃循环时的边界 | `resume_mission_after_retry` 返回 409 时节点可能停在 ready 而活跃 scheduler 不拾取；设计 §5 只承诺无活跃循环场景 | 遗留 P2，B04 后做 B05 硬化或并入 A01 |
 | B05 两处死代码与自动启动失败仅日志 | `DegradeReason::BudgetExceeded`、`finish_mission_and_emit` 无调用方；`create_mission` 启动失败只 eprintln | 遗留 P3，不阻塞 |
+| B04 merge 工具事件未走统一 tool_calls/tool_audit | approve 执行的 merge 用 `append_event` 写 `node.tool_call`/`node.tool_result`，未落 `tool_calls` 事实行与 `tool_audit` 链 | 遗留 P2，后续统一审计阶段 |
+| B04 `fs.write` approval diff 按项目根计算 | 生产工具写入根是 `sandbox_dir`，同名文件可能产生误导性 diff | 遗留 P2，后续与工具工作区对齐 |
+| B04 Git/diff 在 async handler 同步执行 | 高并发会阻塞 Tokio 工作线程；ADR 0011 已披露 | 遗留 P2，后续接 `spawn_blocking` |
 
 ## 11. H00 裁决（2026-11-25，已生效）
 
@@ -197,3 +201,4 @@ B01+B02+B03+B06+B05+B04 ──> A01
 9. B05 允许在 `hive-store` 追加 Mission 生命周期与预算辅助方法，但不得改 V1–V7 schema/迁移/transcript 读语义；需事务测试。
 10. 未来派发统一：深水区 `auto/deepseek-v4-pro` xhigh（质量优先，实测最高档）；轻量工具/数据/打包 `auto/deepseek-v4.1-flash` high；不在同一轮实现中途换模型，B05 当前轮完成后切换。
 11. B05 的 goal→Plan、executor 驱动、pause/cancel/retry、transcript/delta 与恢复验收，以 ADR 0010 + `docs/design/B05-server-runtime.md` §11 CP1–CP5 为准。
+12. B04 merge 语义按 `FRONTEND_CONTRACT.md` §4.5 闭环：`POST /worktrees/{id}/merge` 只建 pending approval；`approve` 后由后端在单临界区内复查 node attempt/lease、worktree/branch/clean/base，`consume_approval` 防重放，再执行 `git merge`。冲突/失败必须显式返回，不得冒充 merged；失败后重新发起审批。统一 `tool_calls`/`tool_audit`、sandbox diff 根与 `spawn_blocking` 列为 P2 后续。

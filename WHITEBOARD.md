@@ -3,7 +3,7 @@
 > 唯一操作看板。所有对话先读本文件及自己的 runbook。
 > 只有 H00 总控可以修改本文件；其他阶段通过 handoff 汇报，不直接改白板。
 > 约定：完成的对话**不归档**，保留在侧栏供回看；归档记录当前为空。
-> 最近更新：2026-11-25（B05 已合并，B04 开始）
+> 最近更新：2026-11-26（B04 已合并，Desktop Review 后端闭环）
 
 ## 当前门
 
@@ -23,7 +23,9 @@ W0 已完成并合并：F00 前端契约（提交 `081642d`，384 行）+ B01 tr
 
 W1 已完成并合并：B02 实时流/控制面（worktree `58ab347` → main `8bb339f`）。`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。已落地真实 runner 写 `agent_messages`、控制面 pause/resume/cancel/retry/abort、approval 详情、ephemeral delta 端点、EventKind JSON dotted 统一与旧 snake_case 兼容。H00 已把 V7 与 dotted `kind` 写入 `docs/PROTOCOL.md`。
 
-下一步 W2 完成：B03、B05D、B06、B05 均已合并。B05 以 worktree `40acc8d..c40fe5e` 交付，独立审计 `01a2134e-b003-7a62-83a8-6203c2bd8202` verdict `pass`（P0/P1=0），7 个提交已 cherry-pick 为 main `6b3e28c..1fe4995`；主仓 `scripts/verify.ps1` → `All checks passed`，433 passed / 1 ignored。B05 已补 `hive-planner`、server 执行循环、`delta_tx` 生产者、pause/cancel/retry、恢复、并发/预算与追加消息新 Run；生产路径经 `AppState::model_gateway`。遗留：P2 retry 在 mission 仍有活跃循环时的边界未闭环，P3 两处死代码与自动启动失败仅日志。下一步 B04 Review 后端（`auto/deepseek-v4-pro` xhigh）；F03/F04 已解除 B05 依赖。F01/F02 仍 blocked-on-user：本机只有 GNU Rust 工具链，`cl.exe/link.exe` 缺失；npm 依赖安装与 MSVC Build Tools 都需用户/H00 明确授权。
+W2 完成：B03、B05D、B06、B05 均已合并。B05 以 worktree `40acc8d..c40fe5e` 交付，独立审计 `01a2134e-b003-7a62-83a8-6203c2bd8202` verdict `pass`（P0/P1=0），7 个提交已 cherry-pick 为 main `6b3e28c..1fe4995`；主仓 `scripts/verify.ps1` → `All checks passed`，433 passed / 1 ignored。B05 已补 `hive-planner`、server 执行循环、`delta_tx` 生产者、pause/cancel/retry、恢复、并发/预算与追加消息新 Run；生产路径经 `AppState::model_gateway`。遗留：P2 retry 在 mission 仍有活跃循环时的边界未闭环，P3 两处死代码与自动启动失败仅日志。F03/F04 已解除 B05 依赖。F01/F02 仍 blocked-on-user：本机只有 GNU Rust 工具链，`cl.exe/link.exe` 缺失；npm 依赖安装与 MSVC Build Tools 都需用户/H00 明确授权。
+
+W3 / D03 完成：B04 Review 后端以 worktree `427013f..1c6c2fa` 交付 6 个提交，独立只读审计（`auto/kimi-k3.1-pro` high，两轮）最终 verdict `pass`，P0/P1=0；已 cherry-pick 为 main `fff2966..8fc3be6`。主仓 `scripts/verify.ps1` → `All checks passed`，454 passed / 1 ignored（按全部 `test result` 行累计；审计报告记 451）。已落地 worktree 列表/status/diff、merge preview→pending approval、approval diff，以及 approve 后真实 merge 闭环：全临界区互斥、node attempt/lease 复查、`consume_approval` 防重放、base/branch 漂移拒绝、conflict/error 如实返回并写 `node.tool_call`/`node.tool_result`。遗留 P2：merge 工具事件仍走 `append_event`，未写 `tool_calls`/`tool_audit`；`fs.write` approval diff 仍按项目根而非生产 sandbox；Git/diff 同步执行未接 `spawn_blocking`。P3：并发、租约漂移、消费后响应尚无直接回归测试。
 
 对话（不归档）：F00 `01a210fe-7f5d-7a93-9a35-687ac9ac584d`；B01 `01a210fe-b417-78f3-89c8-3bcdf43e4509`；B02 `01a21121-8c26-7991-9e9e-f2248fad439e`；B03 `01a211cd-9df8-7dc3-84ff-e482c6651c6a`；B05D `01a211e1-0d30-7f71-ba2e-3d525c1b2ae0`；B06 `01a21292-01dc-7a10-9460-545f221ad338`；B05 `01a212ba-6539-7ec2-89b8-fb6d1f1e9f3b`；B05 审计 `01a2134e-b003-7a62-83a8-6203c2bd8202`；B04 `01a21358-91c1-73e3-bfd3-6ad8218ad7a2`；总编排副对话 `01a210fa-769d-7e70-b233-01f7a7e21336`。
 
@@ -63,7 +65,7 @@ W1 已完成并合并：B02 实时流/控制面（worktree `58ab347` → main `8
 | D01 | Desktop 实时流 / 控制面 | done, merged, verified（375/1） | D00 |
 | D02a | Desktop 模型策略 / 真实目录 / effort | done, merged `c156b32`, verified 408/1 | D01 |
 | D02b | Desktop Server 执行运行时 | done, merged `1fe4995`, verified 433/1（B05） | D02a |
-| D03 | Desktop Review 后端 | active（B04 `01a21358-91c1-73e3-bfd3-6ad8218ad7a2`） | D02b |
+| D03 | Desktop Review 后端 | done, merged `8fc3be6`, verified 454/1（B04） | D02b |
 
 ## 活跃工作
 
@@ -99,7 +101,7 @@ W1 已完成并合并：B02 实时流/控制面（worktree `58ab347` → main `8
 | H09 设计 | 可见对话 `01a20812-2ebb-7e32-b375-a703c9313edc`（pro high） | 只写 `docs/design/H09-recovery-observability.md` | main `f5ef9b4` | done, ADR 0005 accepted |
 | B06 | 可见对话 `01a21292-01dc-7a10-9460-545f221ad338`（`qoder-cn/hmodel` max） | `hive-llm` 真实目录、`ChatRequest/AgentSpec/NodeSpec` effort、执行前 fail-closed 校验；不改 schema | `.codex/worktrees/37c6/Hive`，基线 `83a0068` | done, merged `c156b32`, verified 408/1 |
 | B05 | 可见对话 `01a212ba-6539-7ec2-89b8-fb6d1f1e9f3b`（首发 `qoder-cn/hmodel` max；后续 `auto/deepseek-v4-pro` xhigh） | 新建 `hive-planner`；server 驱动 `ThreadedExecutor`；`delta_tx` 生产者；pause/cancel/retry；必须走 `AppState::model_gateway` | `.codex/worktrees/b05a/Hive`，`40acc8d..c40fe5e` | done, merged `6b3e28c..1fe4995`, verified 433/1; audit pass P0/P1=0 |
-| B04 | 可见对话 `01a21358-91c1-73e3-bfd3-6ad8218ad7a2`（`auto/deepseek-v4-pro` xhigh） | worktree/status/diff/merge preview→approval/approval diff；`hive-workspace` 读侧 + `hive-server` 路由；不改 schema | `C:\Users\24096\.codex\worktrees\b04a\Hive`，基线 `427013f` | active |
+| B04 | 可见对话 `01a21358-91c1-73e3-bfd3-6ad8218ad7a2`（`auto/deepseek-v4-pro` xhigh）；修复与复审由 H00 + 独立审计 `auto/kimi-k3.1-pro` high | worktree/status/diff/merge preview→approval/approval diff；approve 后真实 merge（互斥/消费/漂移校验/工具事件）；`hive-workspace` 读侧 + `hive-server` 路由；不改 schema | `C:\Users\24096\.codex\worktrees\b04a\Hive`，`427013f..1c6c2fa` | done, merged `fff2966..8fc3be6`, verified 454/1; audit pass P0/P1=0 |
 
 合并基线：`7539078`（0.1.2 发布证据提交；主仓复验 `All checks passed`，354 passed / 1 ignored）。H08、H06b、H06c、H10、H03b-1、H09a、H03b-2、H06d-2、H09b、H09d、H03b-3、H03b-4、H09c、H11、H13 的测试均作为不退化门槛；V6 已由 H09b 落地并冻结，H11/H12/0.1.1/0.1.2 未改迁移 SQL。
 
@@ -109,7 +111,7 @@ R08 审计结论：无 P0。P1-1/P1-2 已由 H09d 修复（启动恢复接线、
 
 仓库卫生：`1453238` 因 `core.autocrlf=true` 把全仓重写成 CRLF；`f5ef9b4` 已加 `.gitattributes`（`* text=auto eol=lf`）并规范化，当前相对 `18f8d80` 只剩 3 个文件 7 行差异。
 
-远端状态（2026-11-25）：`origin=https://github.com/CommitByRyan/Hive.git`；0.1.2 已推送，`origin/main=38a7fa5`。B05 合并后本地 `main` 已领先 41 个提交（白板记录提交另计），尚未 push；后续桌面提交继续等待用户明确授权。
+远端状态（2026-11-26）：`origin=https://github.com/CommitByRyan/Hive.git`；0.1.2 已推送，`origin/main=38a7fa5`。B04 合并后本地 `main` 已领先 50 个提交（B04 白板记录提交另计），尚未 push；后续桌面提交继续等待用户明确授权。
 
 契约同步：`PROTOCOL.md` 已加入 ADR 0005 与 ADR 0006；`routine.*` 非触发事件使用系统作用域 `m_00000000-0000-4000-8000-000000000000`，合法但不是 `missions` 行。H09b 已按 ADR 0006 收口并合并：`SYSTEM_SCOPE_MISSION_ID` 为单一常量，`routine.triggered` 使用真实 Mission，`list_missions` 不含系统作用域。
 
@@ -254,4 +256,5 @@ R08 审计结论：无 P0。P1-1/P1-2 已由 H09d 修复（启动恢复接线、
 | 2026-11-25 | 0.1.2 发布 | 版本 0.1.2、CHANGELOG/RELEASE/README/packaging；候选包与最终包、二进制一致性、18770/18771 干净演练 | `e351bd7` + `7539078`；zip SHA256 `6c3ccc0f…ddedad`；未 push |
 | 2026-11-25 | B06 | 真实 Magpie 目录、`reasoning_effort` 贯通、未配置目录默认拒绝、HungerG low/high/max | worktree `310aeea` → main `c156b32`；`scripts/verify.ps1` 408 passed / 1 ignored；独立审计 P0/P1/P2 清零 |
 | 2026-11-25 | B05 | `hive-planner`、server 执行循环、`delta_tx`、pause/cancel/retry、恢复、并发/预算、追加消息新 Run | worktree `c40fe5e` → main `6b3e28c..1fe4995`；`scripts/verify.ps1` 433 passed / 1 ignored；独立审计 `pass`，P0/P1=0；P2 retry 活跃循环边界、P3 死代码待后续 |
+| 2026-11-26 | B04 | worktree 列表/status/diff、merge preview→approval、approval diff；approve 后真实 merge（全临界区互斥、`consume_approval` 防重放、base/branch/lease 漂移校验、tool 事件审计） | worktree `1c6c2fa` → main `fff2966..8fc3be6`；`scripts/verify.ps1` 454 passed / 1 ignored；独立审计两轮后 `pass`，P0/P1=0；P2 统一 tool_calls/tool_audit、fs.write diff 根、spawn_blocking 待后续 |
 
