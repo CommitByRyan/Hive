@@ -3,11 +3,17 @@
 > 唯一操作看板。所有对话先读本文件及自己的 runbook。
 > 只有 H00 总控可以修改本文件；其他阶段通过 handoff 汇报，不直接改白板。
 > 约定：完成的对话**不归档**，保留在侧栏供回看；归档记录当前为空。
-> 最近更新：2026-11-26（B04 已合并，Desktop Review 后端闭环）
+> 最近更新：2026-11-28（Desktop F01–F07 与 B04H 已合并，进入 F08 集成）
 
 ## 当前门
 
-**0.1.2 实时事件修复发布**
+**Hive Desktop 集成门**
+
+目标：把已合并的 F01 Tauri 壳、F02 设计系统、F03 数据层、F04 Thread、F05 Plan、F06 Review、F07 Settings 接成可运行桌面；真实 sidecar、token/ready 握手、MissionSession 与四个视图的 controller 必须闭环。当前 main `929d262`，Rust `scripts/verify.ps1` → `All checks passed`，467 passed / 1 ignored；F08 集成待派发，F09 打包/QA 待 F08 后放行。
+
+状态：`active`
+
+## 已关闭发布门：0.1.2 实时事件修复发布
 
 目标：修复 0.1.1 控制台 SSE 不实时显示。`AppState` 改为引用计数生命周期，最后一个副本释放才停止事件桥/tick/retention；Web 控制台注册全部 34 个命名 SSE 事件，并用 `/api/health` 的 `retained_since_seq` 初始化游标。版本升至 `0.1.2`，SQLite schema 仍为 V6，0.1.1 → 0.1.2 无需迁移。提交 `cf9103b`、`933dc0d`、`e351bd7`、`7539078`；主仓 `scripts/verify.ps1` → `All checks passed`，354 passed / 1 ignored。发布包 `dist/hive-0.1.2-windows-x86_64.zip`，SHA256 `6c3ccc0f25a9f4e122d1c7e9b0fbe8ddaafa17f472ed08b4c0a362d81dddedad`。本版已 push，`origin/main=38a7fa5`。
 
@@ -23,7 +29,9 @@ W0 已完成并合并：F00 前端契约（提交 `081642d`，384 行）+ B01 tr
 
 W1 已完成并合并：B02 实时流/控制面（worktree `58ab347` → main `8bb339f`）。`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。已落地真实 runner 写 `agent_messages`、控制面 pause/resume/cancel/retry/abort、approval 详情、ephemeral delta 端点、EventKind JSON dotted 统一与旧 snake_case 兼容。H00 已把 V7 与 dotted `kind` 写入 `docs/PROTOCOL.md`。
 
-W2 完成：B03、B05D、B06、B05 均已合并。B05 以 worktree `40acc8d..c40fe5e` 交付，独立审计 `01a2134e-b003-7a62-83a8-6203c2bd8202` verdict `pass`（P0/P1=0），7 个提交已 cherry-pick 为 main `6b3e28c..1fe4995`；主仓 `scripts/verify.ps1` → `All checks passed`，433 passed / 1 ignored。B05 已补 `hive-planner`、server 执行循环、`delta_tx` 生产者、pause/cancel/retry、恢复、并发/预算与追加消息新 Run；生产路径经 `AppState::model_gateway`。遗留：P2 retry 在 mission 仍有活跃循环时的边界未闭环，P3 两处死代码与自动启动失败仅日志。F03/F04 已解除 B05 依赖。F01/F02 仍 blocked-on-user：本机只有 GNU Rust 工具链，`cl.exe/link.exe` 缺失；npm 依赖安装与 MSVC Build Tools 都需用户/H00 明确授权。
+W2 完成：B03、B05D、B06、B05 均已合并。B05 以 worktree `40acc8d..c40fe5e` 交付，独立审计 `01a2134e-b003-7a62-83a8-6203c2bd8202` verdict `pass`（P0/P1=0），7 个提交已 cherry-pick 为 main `6b3e28c..1fe4995`；主仓 `scripts/verify.ps1` → `All checks passed`，433 passed / 1 ignored。B05 已补 `hive-planner`、server 执行循环、`delta_tx` 生产者、pause/cancel/retry、恢复、并发/预算与追加消息新 Run；生产路径经 `AppState::model_gateway`。遗留：P2 retry 在 mission 仍有活跃循环时的边界未闭环，P3 两处死代码与自动启动失败仅日志。F03/F04 已解除 B05 依赖。
+
+Desktop 前端 W2–W5 收口：F01 Tauri 壳 main `00a34e7`（GNU release 构建并拉起窗口）；F02 设计系统 `cd8b902`；F03 数据层 `c95d884`（真实 HTTP/SSE 联调、30 passed/1 skipped）；F04 Thread `165d62e`；F05 Plan `cf7dbd9..04e3ca2`；F06 Review `0ab3e9c`；F07 Settings `c1edff1`。四个视图均只改各自 `desktop/src/views/*`，`npm run build` 全部真实通过，但都尚未挂载 `main.tsx`，也尚未接真实 controller。B04H 已合入 `3bbb754..b93b5f3`，独立复审 verdict `pass`（P0/P1/P2=0，P3=1），主仓 Rust 467 passed / 1 ignored。下一步 F08 集成、F09 打包/QA、A01 桌面独立审计；MSVC/Build Tools 仍未安装，安装包/签名类工作 blocked-on-user，当前 GNU 壳构建可用。
 
 W3 / D03 完成：B04 Review 后端以 worktree `427013f..1c6c2fa` 交付 6 个提交，独立只读审计（`auto/kimi-k3.1-pro` high，两轮）最终 verdict `pass`，P0/P1=0；已 cherry-pick 为 main `fff2966..8fc3be6`。主仓 `scripts/verify.ps1` → `All checks passed`，454 passed / 1 ignored（按全部 `test result` 行累计；审计报告记 451）。已落地 worktree 列表/status/diff、merge preview→pending approval、approval diff，以及 approve 后真实 merge 闭环：全临界区互斥、node attempt/lease 复查、`consume_approval` 防重放、base/branch 漂移拒绝、conflict/error 如实返回并写 `node.tool_call`/`node.tool_result`。遗留 P2：merge 工具事件仍走 `append_event`，未写 `tool_calls`/`tool_audit`；`fs.write` approval diff 仍按项目根而非生产 sandbox；Git/diff 同步执行未接 `spawn_blocking`。P3：并发、租约漂移、消费后响应尚无直接回归测试。
 
@@ -66,6 +74,11 @@ W3 / D03 完成：B04 Review 后端以 worktree `427013f..1c6c2fa` 交付 6 个�
 | D02a | Desktop 模型策略 / 真实目录 / effort | done, merged `c156b32`, verified 408/1 | D01 |
 | D02b | Desktop Server 执行运行时 | done, merged `1fe4995`, verified 433/1（B05） | D02a |
 | D03 | Desktop Review 后端 | done, merged `8fc3be6`, verified 454/1（B04） | D02b |
+| D04 | Desktop Review 审计闭环 | done, merged `3bbb754..b93b5f3`, verified 467/1；B04H | D03 |
+| D05 | Desktop F01/F02/F03 壳/设计/数据 | done, merged `00a34e7`/`cd8b902`/`c95d884` | 0.1.2 |
+| D06 | Desktop F04/F05/F06/F07 四视图 | done, merged `165d62e`/`cf7dbd9..04e3ca2`/`0ab3e9c`/`c1edff1` | D05 |
+| D07 | Desktop F08 主入口与 sidecar 集成 | planned / next | D06 |
+| D08 | Desktop F09 打包、安装与 QA | planned, blocked-on-user for MSVC/signing | D07 |
 
 ## 活跃工作
 
@@ -111,7 +124,7 @@ R08 审计结论：无 P0。P1-1/P1-2 已由 H09d 修复（启动恢复接线、
 
 仓库卫生：`1453238` 因 `core.autocrlf=true` 把全仓重写成 CRLF；`f5ef9b4` 已加 `.gitattributes`（`* text=auto eol=lf`）并规范化，当前相对 `18f8d80` 只剩 3 个文件 7 行差异。
 
-远端状态（2026-11-26）：`origin=https://github.com/CommitByRyan/Hive.git`；0.1.2 已推送，`origin/main=38a7fa5`。B04 合并后本地 `main` 已领先 50 个提交（B04 白板记录提交另计），尚未 push；后续桌面提交继续等待用户明确授权。
+远端状态（2026-11-28）：`origin=https://github.com/CommitByRyan/Hive.git`；0.1.2 已推送，`origin/main=38a7fa5`。F07 合并后本地 `main` 已领先 73 个提交（白板记录提交另计），尚未 push；后续桌面提交继续等待用户明确授权。
 
 契约同步：`PROTOCOL.md` 已加入 ADR 0005 与 ADR 0006；`routine.*` 非触发事件使用系统作用域 `m_00000000-0000-4000-8000-000000000000`，合法但不是 `missions` 行。H09b 已按 ADR 0006 收口并合并：`SYSTEM_SCOPE_MISSION_ID` 为单一常量，`routine.triggered` 使用真实 Mission，`list_missions` 不含系统作用域。
 
