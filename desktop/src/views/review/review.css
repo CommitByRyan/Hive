@@ -1,0 +1,156 @@
+.hive-review-root {
+  display: grid;
+  gap: 16px;
+}
+
+.hive-review-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.hive-review-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hive-review-worktree {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--hive-color-border);
+  border-radius: 6px;
+  background: #151c2e;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hive-review-worktree:hover {
+  border-color: var(--hive-color-border-strong);
+  background: #1a2337;
+}
+
+.hive-review-worktree[aria-pressed="true"] {
+  border-color: var(--hive-color-review);
+  box-shadow: 0 0 0 2px rgba(231, 114, 158, 0.24);
+}
+
+.hive-review-worktree-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.hive-review-worktree-id,
+.hive-review-worktree-path {
+  overflow: hidden;
+  color: var(--hive-color-text-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hive-review-meta,
+.hive-review-status {
+  display: grid;
+  gap: 8px;
+}
+
+.hive-review-meta > div,
+.hive-review-status > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hive-review-meta dt,
+.hive-review-status dt {
+  color: var(--hive-color-text-muted);
+}
+
+.hive-review-meta dd,
+.hive-review-status dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.hive-review-error {
+  display: grid;
+  gap: 4px;
+  padding: 10px;
+  border-left: 3px solid var(--hive-color-danger);
+  border-radius: 4px;
+  background: rgba(244, 113, 111, 0.1);
+  color: var(--hive-color-danger);
+  font-size: 12px;
+}
+
+.hive-review-warning {
+  padding: 8px 10px;
+  border-left: 3px solid var(--hive-color-amber);
+  border-radius: 4px;
+  background: rgba(249, 198, 107, 0.08);
+  color: var(--hive-color-amber);
+  font-size: 12px;
+}
+
+.hive-review-diff-header,
+.hive-review-diff-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--hive-color-text-muted);
+  font-size: 12px;
+}
+
+.hive-review-diff {
+  overflow: auto;
+  max-height: 520px;
+  margin: 0;
+  border: 1px solid var(--hive-color-border);
+  border-radius: 6px;
+  background: #0c1220;
+  padding: 10px;
+  color: #dce4f3;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.hive-review-merge {
+  display: grid;
+  gap: 12px;
+}
+
+.hive-review-arguments {
+  overflow-wrap: anywhere;
+  margin: 0;
+  color: var(--hive-color-text-muted);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+}
+
+.hive-review-muted {
+  margin: 0;
+  color: var(--hive-color-text-muted);
+}
+
+@media (max-width: 1000px) {
+  .hive-review-columns {
+    grid-template-columns: 1fr;
+  }
+}
