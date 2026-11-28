@@ -11,7 +11,7 @@ use std::path::Path as FsPath;
 use hive_llm::ModelCapabilities;
 use hive_runtime::{global_metrics, METRIC_BUDGET_EXCEEDED_TOTAL};
 use hive_store::{
-    AgentMessageRole, ApprovalDecision, ApprovalInput, ApprovalRecord, ArtifactRecord, LeaseGuard,
+    AgentMessageRole, ApprovalDecision, ApprovalInput, ApprovalRecord, ArtifactRecord,
     MissionListRecord, MissionRecord, NodeRecord, RoutineRecord, RunRecord, TranscriptMessage,
     TranscriptTurn, UserTranscriptMessage,
 };
@@ -990,47 +990,23 @@ fn merge_tool_event(
 /// Persist a merge tool lifecycle event through the unified tool audit path,
 /// append its `tool_audit` hash-chain link, and broadcast it over SSE.
 ///
-/// When the owning node still holds the approval lease, the event goes through
-/// [`hive_store::Store::append_tool_event`]; otherwise it uses the equivalent
-/// approval-bound transaction [`hive_store::Store::append_approval_tool_event`].
-/// Both maintain the `tool_calls` fact row and the `tool_calls` budget, and
-/// neither silently bypasses the audit chain.
+/// The approval is the trust root: the event, the `tool_calls` fact row, the
+/// budget and the `tool_audit` hash link are all written in one immediate
+/// transaction by [`hive_store::Store::append_approval_tool_event`]. SSE is
+/// broadcast only after that transaction commits.
 fn emit_merge_tool_event(
     state: &AppState,
     approval: &ApprovalRecord,
-    guard: Option<&LeaseGuard>,
     kind: EventKind,
     extra: Value,
 ) -> Result<hive_types::EventEnvelope, ApiError> {
     let (event, payload) = merge_tool_event(approval, kind, extra);
     let envelope = {
         let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
-        match guard {
-            Some(guard) => {
-                store.append_tool_event(approval.node_id, guard, &event, hive_store::now_ms())
-            }
-            None => store.append_approval_tool_event(
-                approval.node_id,
-                approval.attempt_no,
-                &approval.lease_token,
-                &event,
-                hive_store::now_ms(),
-            ),
-        }
-        .map_err(merge_tool_store_error)?
-    };
-    {
-        let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
         store
-            .append_tool_audit(
-                approval.mission_id,
-                approval.tool_call_id,
-                kind.as_str(),
-                payload,
-                hive_store::now_ms(),
-            )
-            .map_err(ApiError::store)?;
-    }
+            .append_approval_tool_event(approval.approval_id, &event, payload, hive_store::now_ms())
+            .map_err(merge_tool_store_error)?
+    };
     state.broadcast(&envelope);
     Ok(envelope)
 }
@@ -1041,11 +1017,26 @@ fn merge_tool_store_error(error: hive_store::StoreError) -> ApiError {
             "merge_approval_stale",
             "approval no longer matches the node execution",
         ),
+        hive_store::StoreError::ApprovalConflict(message)
+        | hive_store::StoreError::ApprovalReplayed(message) => {
+            ApiError::conflict("merge_approval_not_consumable", message)
+        }
         hive_store::StoreError::BudgetExceeded { dimension } => ApiError::conflict(
             "merge_budget_exceeded",
             format!("tool budget dimension `{dimension}` would be exceeded"),
         ),
         other => ApiError::store(other),
+    }
+}
+
+/// Record a merge `node.tool_result` event and return a non-null `audit_error`
+/// object only when the atomic audit write fails. The merge outcome itself is
+/// reported truthfully by the caller; an audit failure must never turn a
+/// completed merge/conflict into a 500.
+fn record_merge_result(state: &AppState, approval: &ApprovalRecord, extra: Value) -> Option<Value> {
+    match emit_merge_tool_event(state, approval, EventKind::NodeToolResult, extra) {
+        Ok(_) => None,
+        Err(error) => Some(json!({ "code": error.code, "message": error.message })),
     }
 }
 
@@ -1085,10 +1076,6 @@ fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result
             ));
         }
     }
-    let lease_guard = node.lease_token.as_ref().map(|lease_token| LeaseGuard {
-        attempt_no: node.attempt_no,
-        lease_token: lease_token.clone(),
-    });
     if args.target_ref != "HEAD" {
         return Ok(merge_failure(
             "merge_target_unsupported",
@@ -1179,7 +1166,6 @@ fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result
     if let Err(error) = emit_merge_tool_event(
         state,
         approval,
-        lease_guard.as_ref(),
         EventKind::NodeToolCall,
         json!({
             "phase": "intent",
@@ -1202,59 +1188,67 @@ fn execute_merge_approval(state: &AppState, approval: &ApprovalRecord) -> Result
 
     match outcome {
         Ok(MergeOutcome::Merged { commit }) => {
-            emit_merge_tool_event(
+            let audit_error = record_merge_result(
                 state,
                 approval,
-                lease_guard.as_ref(),
-                EventKind::NodeToolResult,
                 json!({
                     "status": "ok",
                     "summary": format!("merged {} into HEAD at {}", args.branch, commit),
                 }),
-            )?;
-            Ok(json!({
+            );
+            let mut value = json!({
                 "status": "merged",
                 "branch": args.branch,
                 "target_ref": args.target_ref,
                 "commit": commit,
-            }))
+            });
+            if let Some(audit_error) = audit_error {
+                value["audit_error"] = audit_error;
+            }
+            Ok(value)
         }
         Ok(MergeOutcome::Conflicts { paths }) => {
-            emit_merge_tool_event(
+            let audit_error = record_merge_result(
                 state,
                 approval,
-                lease_guard.as_ref(),
-                EventKind::NodeToolResult,
                 json!({
                     "status": "conflict",
                     "code": "merge_conflict",
                     "paths": &paths,
                     "summary": format!("merge of {} conflicts on {} path(s)", args.branch, paths.len()),
                 }),
-            )?;
-            Ok(json!({ "status": "conflicts", "branch": args.branch, "paths": paths }))
+            );
+            let mut value = json!({ "status": "conflicts", "branch": args.branch, "paths": paths });
+            if let Some(audit_error) = audit_error {
+                value["audit_error"] = audit_error;
+            }
+            Ok(value)
         }
         Err(WorkspaceError::DirtyProjectRoot(path)) => {
             let message = format!("project root `{path}` is dirty; merge refused");
-            emit_merge_tool_event(
+            let audit_error = record_merge_result(
                 state,
                 approval,
-                lease_guard.as_ref(),
-                EventKind::NodeToolResult,
                 json!({ "status": "error", "code": "project_root_dirty", "message": &message }),
-            )?;
-            Ok(merge_failure("project_root_dirty", message))
+            );
+            let mut value = merge_failure("project_root_dirty", message);
+            if let Some(audit_error) = audit_error {
+                value["audit_error"] = audit_error;
+            }
+            Ok(value)
         }
         Err(error) => {
             let message = error.to_string();
-            emit_merge_tool_event(
+            let audit_error = record_merge_result(
                 state,
                 approval,
-                lease_guard.as_ref(),
-                EventKind::NodeToolResult,
                 json!({ "status": "error", "code": "merge_failed", "message": &message }),
-            )?;
-            Ok(merge_failure("merge_failed", message))
+            );
+            let mut value = merge_failure("merge_failed", message);
+            if let Some(audit_error) = audit_error {
+                value["audit_error"] = audit_error;
+            }
+            Ok(value)
         }
     }
 }
@@ -1989,10 +1983,10 @@ fn fs_write_diff(root: &FsPath, arguments: Option<&Value>) -> Value {
     let Some(content) = arguments.get("content").and_then(Value::as_str) else {
         return Value::Null;
     };
-    if hive_workspace::resolve_relative(root, FsPath::new(path)).is_err() {
+    let Ok(resolved) = hive_workspace::resolve_relative(root, FsPath::new(path)) else {
         return Value::Null;
-    }
-    let old = std::fs::read_to_string(root.join(path)).unwrap_or_default();
+    };
+    let old = std::fs::read_to_string(&resolved).unwrap_or_default();
     let old_lines = split_lines(&old);
     let new_lines = split_lines(content);
     let ops = lcs_ops(&old_lines, &new_lines);

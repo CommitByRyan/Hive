@@ -2575,3 +2575,224 @@ async fn fs_write_approval_diff_uses_sandbox_not_project_root() {
 
     let _ = std::fs::remove_dir_all(&sandbox);
 }
+
+#[tokio::test]
+async fn fs_write_approval_diff_returns_null_for_escape_path() {
+    use hive_store::ApprovalInput;
+    use hive_types::{AttemptNo, LeaseToken, ToolCallId};
+
+    let dir = TempDir::new("fs-write-escape");
+    init_repo(dir.path());
+    let mut store = Store::open_in_memory().expect("store");
+    let mission = store.create_mission("m", "g", 0).expect("mission");
+    let run = store.create_run(mission.mission_id, 0).expect("run");
+    let node = store
+        .add_node(mission.mission_id, run.run_id, 3, 0)
+        .expect("node");
+    let approval = store
+        .create_approval(&ApprovalInput {
+            mission_id: mission.mission_id,
+            run_id: Some(run.run_id),
+            node_id: node.node_id,
+            session_id: None,
+            tool_call_id: ToolCallId::new(),
+            tool_name: "fs.write".to_owned(),
+            tool_version: 1,
+            request_hash: "escape".to_owned(),
+            arguments_preview: json!({"path": "../outside.txt", "content": "x\n"}).to_string(),
+            policy_version: "v1".to_owned(),
+            attempt_no: AttemptNo::FIRST,
+            lease_token: LeaseToken::generate(),
+            expires_at_ms: hive_store::now_ms() + 60_000,
+        })
+        .expect("approval");
+
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    )
+    .with_workspace_root(dir.path().to_path_buf());
+    let app = build_router(state);
+
+    let response = app
+        .oneshot(get(&format!("/api/approvals/{}", approval.approval_id)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["diff"], Value::Null);
+}
+
+#[cfg(windows)]
+fn try_create_junction(link: &Path, target: &Path) -> bool {
+    let status = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    matches!(status, Ok(status) if status.success())
+}
+
+#[tokio::test]
+#[cfg(windows)]
+async fn fs_write_approval_diff_returns_null_for_junction_escape() {
+    use hive_store::ApprovalInput;
+    use hive_types::{AttemptNo, LeaseToken, ToolCallId};
+
+    let outside = TempDir::new("fs-write-junction-outside");
+    std::fs::write(outside.path().join("secret.txt"), b"outside").expect("outside");
+    let dir = TempDir::new("fs-write-junction");
+    init_repo(dir.path());
+    let link = dir.path().join("link");
+    if !try_create_junction(&link, outside.path()) {
+        eprintln!("SKIP: junction creation unavailable; escape defense not exercised");
+        return;
+    }
+
+    let mut store = Store::open_in_memory().expect("store");
+    let mission = store.create_mission("m", "g", 0).expect("mission");
+    let run = store.create_run(mission.mission_id, 0).expect("run");
+    let node = store
+        .add_node(mission.mission_id, run.run_id, 3, 0)
+        .expect("node");
+    let approval = store
+        .create_approval(&ApprovalInput {
+            mission_id: mission.mission_id,
+            run_id: Some(run.run_id),
+            node_id: node.node_id,
+            session_id: None,
+            tool_call_id: ToolCallId::new(),
+            tool_name: "fs.write".to_owned(),
+            tool_version: 1,
+            request_hash: "junction".to_owned(),
+            arguments_preview: json!({"path": "link/secret.txt", "content": "changed\n"})
+                .to_string(),
+            policy_version: "v1".to_owned(),
+            attempt_no: AttemptNo::FIRST,
+            lease_token: LeaseToken::generate(),
+            expires_at_ms: hive_store::now_ms() + 60_000,
+        })
+        .expect("approval");
+
+    let state = AppState::new(
+        store,
+        catalog(),
+        "demo".to_owned(),
+        "127.0.0.1".to_owned(),
+        8765,
+    )
+    .with_workspace_root(dir.path().to_path_buf());
+    let app = build_router(state);
+
+    let response = app
+        .oneshot(get(&format!("/api/approvals/{}", approval.approval_id)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["diff"], Value::Null);
+}
+
+#[tokio::test]
+async fn approving_merge_rejects_replay_after_consumption() {
+    let dir = TempDir::new("merge-replay");
+    init_repo(dir.path());
+    let node = NodeId::new();
+    feature_worktree(dir.path(), node);
+    let (app, _store, _mission_id) = seeded_merge_app(dir.path(), node);
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/worktrees/{}/merge", node.prefixed()),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    let approval_id = json_body(response).await["approval"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/approvals/{approval_id}"),
+            json!({"decision": "approve"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await["merge"]["status"], "merged");
+
+    let response = app
+        .oneshot(post_json(
+            &format!("/api/approvals/{approval_id}"),
+            json!({"decision": "approve"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json_body(response).await["error"]["code"],
+        "approval_not_pending"
+    );
+}
+
+#[tokio::test]
+async fn approving_merge_refuses_budget_exceeded() {
+    use hive_store::{BudgetDimension, BudgetLimits};
+
+    let dir = TempDir::new("merge-budget");
+    init_repo(dir.path());
+    let node = NodeId::new();
+    feature_worktree(dir.path(), node);
+    let base_head = head_sha(dir.path());
+    let (app, store, _mission_id) = seeded_merge_app(dir.path(), node);
+
+    {
+        let mut store = store.lock().unwrap();
+        store
+            .set_budget(
+                "node",
+                &node.to_string(),
+                BudgetDimension::ToolCalls,
+                None,
+                BudgetLimits {
+                    hard_limit: Some(0),
+                    soft_limit: None,
+                },
+                hive_store::now_ms(),
+            )
+            .expect("budget");
+    }
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/worktrees/{}/merge", node.prefixed()),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    let approval_id = json_body(response).await["approval"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let response = app
+        .oneshot(post_json(
+            &format!("/api/approvals/{approval_id}"),
+            json!({"decision": "approve"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["merge"]["status"], "failed");
+    assert_eq!(body["merge"]["code"], "merge_budget_exceeded");
+    assert_eq!(head_sha(dir.path()), base_head);
+}

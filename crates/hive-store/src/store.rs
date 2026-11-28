@@ -1914,48 +1914,13 @@ impl Store {
         record: serde_json::Value,
         now_ms: i64,
     ) -> StoreResult<ToolAuditRecord> {
-        if event_kind.is_empty() {
-            return Err(StoreError::Conflict(
-                "tool audit event kind must not be empty".to_owned(),
-            ));
-        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let prev_hash: Option<String> = tx
-            .query_row(
-                "SELECT entry_hash FROM tool_audit ORDER BY audit_id DESC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let prev_hash = prev_hash.unwrap_or_else(|| "GENESIS".to_owned());
-        let record_json = serde_json::to_string(&record)?;
-        let entry_hash = audit_entry_hash(&prev_hash, &record_json);
-        tx.execute(
-            "INSERT INTO tool_audit (mission_id, tool_call_id, event_kind, record_json, prev_hash, entry_hash, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                mission_id.to_string(),
-                tool_call_id.to_string(),
-                event_kind,
-                record_json,
-                prev_hash,
-                entry_hash,
-                now_ms,
-            ],
-        )?;
-        let audit_id = tx.last_insert_rowid();
+        let record =
+            append_tool_audit_on(&tx, mission_id, tool_call_id, event_kind, record, now_ms)?;
         tx.commit()?;
-        Ok(ToolAuditRecord {
-            audit_id,
-            mission_id,
-            tool_call_id,
-            event_kind: event_kind.to_owned(),
-            record,
-            prev_hash,
-            entry_hash,
-            created_at_ms: now_ms,
-        })
+        Ok(record)
     }
 
     pub fn verify_tool_audit_chain(&self) -> StoreResult<bool> {
@@ -2759,46 +2724,72 @@ impl Store {
             &guard.lease_token,
             event,
             now_ms,
+            false,
         )?;
         tx.commit()?;
         Ok(envelope)
     }
 
-    /// Append a tool lifecycle event for an approval-driven execution that
-    /// may run without a live node lease and after the owning node reached a
-    /// terminal state (the Review merge path is such a case).
-    ///
-    /// It maintains the same `tool_calls` fact row and `tool_calls` budget
-    /// counter as [`Self::append_tool_event`], but validates the attempt
-    /// number and — only when the node still holds a lease — the lease token.
-    /// A node without an active lease accepts the caller-supplied token, which
-    /// is recorded in the fact row for diagnostics. This is the transactional
-    /// equivalent of [`Self::append_tool_event`] for approval-bound tool
-    /// calls whose owning attempt is no longer the active executor lease.
+    /// Append a tool lifecycle event for an approval-driven execution (the
+    /// Review merge path). The approval is the trust root: it must already be
+    /// `approved` and consumed, and the event plus node state are validated
+    /// against it inside one immediate transaction that also writes the
+    /// `tool_calls` fact row, the `tool_calls` budget, the event row, and one
+    /// `tool_audit` hash link. No node/attempt/lease values are accepted from
+    /// the caller; they are read back from the approval and node rows.
     pub fn append_approval_tool_event(
         &mut self,
-        node_id: NodeId,
-        attempt_no: AttemptNo,
-        lease_token: &LeaseToken,
+        approval_id: ApprovalId,
         event: &EventInput,
+        audit_record: serde_json::Value,
         now_ms: i64,
     ) -> StoreResult<EventEnvelope> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = query_node(&tx, node_id)?
-            .ok_or_else(|| StoreError::NotFound(format!("node {node_id}")))?;
-        if current.attempt_no != attempt_no {
+        let approval = query_approval(&tx, approval_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("approval {approval_id}")))?;
+        if approval.state != ApprovalState::Approved {
+            return Err(StoreError::ApprovalConflict(format!(
+                "approval {approval_id} is {}, expected approved",
+                approval.state.as_str()
+            )));
+        }
+        if approval.consumed_at_ms.is_none() {
+            return Err(StoreError::ApprovalConflict(format!(
+                "approval {approval_id} is not consumed yet"
+            )));
+        }
+        check_approval_tool_event_matches(&approval, event)?;
+
+        let node = query_node(&tx, approval.node_id)?
+            .ok_or_else(|| StoreError::NotFound(format!("node {}", approval.node_id)))?;
+        if node.attempt_no != approval.attempt_no {
             return Err(StoreError::StaleExecution);
         }
-        if let Some(current_lease) = current.lease_token.as_ref() {
-            if current_lease != lease_token {
+        if let Some(node_lease) = node.lease_token.as_ref() {
+            if node_lease != &approval.lease_token {
                 return Err(StoreError::StaleExecution);
             }
         }
-        check_tool_event_matches_node(node_id, attempt_no, event)?;
 
-        let envelope = append_tool_event_on(&tx, node_id, attempt_no, lease_token, event, now_ms)?;
+        let envelope = append_tool_event_on(
+            &tx,
+            approval.node_id,
+            approval.attempt_no,
+            &approval.lease_token,
+            event,
+            now_ms,
+            true,
+        )?;
+        append_tool_audit_on(
+            &tx,
+            approval.mission_id,
+            approval.tool_call_id,
+            event.kind.as_str(),
+            audit_record,
+            now_ms,
+        )?;
         tx.commit()?;
         Ok(envelope)
     }
@@ -5087,11 +5078,121 @@ fn check_tool_event_matches_node(
     Ok(())
 }
 
+/// Validate that a tool lifecycle event is consistent with the approval it is
+/// recorded against. Every identity field on the event must match the approval;
+/// the tool payload must also carry the same `tool_call_id`, `tool_name`,
+/// `tool_version` and `request_hash`.
+fn check_approval_tool_event_matches(
+    approval: &ApprovalRecord,
+    event: &EventInput,
+) -> StoreResult<()> {
+    if event.mission_id != approval.mission_id {
+        return Err(StoreError::Conflict(
+            "event mission_id does not match approval".to_owned(),
+        ));
+    }
+    if event.run_id != approval.run_id {
+        return Err(StoreError::Conflict(
+            "event run_id does not match approval".to_owned(),
+        ));
+    }
+    if event.node_id != Some(approval.node_id) {
+        return Err(StoreError::Conflict(
+            "event node_id does not match approval".to_owned(),
+        ));
+    }
+    if event.session_id != approval.session_id {
+        return Err(StoreError::Conflict(
+            "event session_id does not match approval".to_owned(),
+        ));
+    }
+    if event.attempt_no != Some(approval.attempt_no) {
+        return Err(StoreError::Conflict(
+            "event attempt_no does not match approval".to_owned(),
+        ));
+    }
+    let (tool_call_id, tool_name, tool_version, request_hash) = tool_event_fields(event)?;
+    if tool_call_id != approval.tool_call_id.to_string() {
+        return Err(StoreError::Conflict(
+            "tool_call_id does not match approval".to_owned(),
+        ));
+    }
+    if request_hash != approval.request_hash {
+        return Err(StoreError::Conflict(
+            "request_hash does not match approval".to_owned(),
+        ));
+    }
+    if tool_name != approval.tool_name {
+        return Err(StoreError::Conflict(
+            "tool_name does not match approval".to_owned(),
+        ));
+    }
+    if tool_version != approval.tool_version {
+        return Err(StoreError::Conflict(
+            "tool_version does not match approval".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Append one link to the append-only tool audit hash chain inside an
+/// already-open transaction. Shared by the standalone [`Store::append_tool_audit`]
+/// and the approval-bound [`Store::append_approval_tool_event`] so the event and
+/// its audit link are written atomically.
+fn append_tool_audit_on(
+    conn: &Connection,
+    mission_id: MissionId,
+    tool_call_id: ToolCallId,
+    event_kind: &str,
+    record: serde_json::Value,
+    now_ms: i64,
+) -> StoreResult<ToolAuditRecord> {
+    if event_kind.is_empty() {
+        return Err(StoreError::Conflict(
+            "tool audit event kind must not be empty".to_owned(),
+        ));
+    }
+    let prev_hash: Option<String> = conn
+        .query_row(
+            "SELECT entry_hash FROM tool_audit ORDER BY audit_id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let prev_hash = prev_hash.unwrap_or_else(|| "GENESIS".to_owned());
+    let record_json = serde_json::to_string(&record)?;
+    let entry_hash = audit_entry_hash(&prev_hash, &record_json);
+    conn.execute(
+        "INSERT INTO tool_audit (mission_id, tool_call_id, event_kind, record_json, prev_hash, entry_hash, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            mission_id.to_string(),
+            tool_call_id.to_string(),
+            event_kind,
+            record_json,
+            prev_hash,
+            entry_hash,
+            now_ms,
+        ],
+    )?;
+    let audit_id = conn.last_insert_rowid();
+    Ok(ToolAuditRecord {
+        audit_id,
+        mission_id,
+        tool_call_id,
+        event_kind: event_kind.to_owned(),
+        record,
+        prev_hash,
+        entry_hash,
+        created_at_ms: now_ms,
+    })
+}
+
 /// Maintain the `tool_calls` fact row, deduct the `tool_calls` budget for the
 /// intent event, and insert the event envelope inside an already-open
 /// transaction. Shared by the lease-guarded [`Store::append_tool_event`] and
 /// the approval-bound [`Store::append_approval_tool_event`] so both paths keep
-/// the same fact/budget/event invariants.
+/// the same fact/budget/event invariants. When `strict_fact_row` is set, a
+/// `node.tool_result` update that does not affect an existing fact row fails.
 fn append_tool_event_on(
     conn: &Connection,
     node_id: NodeId,
@@ -5099,6 +5200,7 @@ fn append_tool_event_on(
     lease_token: &LeaseToken,
     event: &EventInput,
     now_ms: i64,
+    strict_fact_row: bool,
 ) -> StoreResult<EventEnvelope> {
     match event.kind {
         EventKind::NodeToolCall => {
@@ -5157,10 +5259,15 @@ fn append_tool_event_on(
                 .get("truncated")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
-            conn.execute(
+            let affected = conn.execute(
                 "UPDATE tool_calls SET state = ?1, summary = ?2, truncated = ?3, updated_at_ms = ?4 WHERE tool_call_id = ?5 AND node_id = ?6",
                 params![state, summary, truncated as i64, now_ms, tool_call_id, node_id.to_string()],
             )?;
+            if strict_fact_row && affected != 1 {
+                return Err(StoreError::Conflict(format!(
+                    "tool_calls fact row missing for tool_call_id {tool_call_id}"
+                )));
+            }
         }
         _ => {}
     }
@@ -5344,10 +5451,10 @@ mod tests {
     use crate::error::StoreError;
     use crate::records::{
         can_retry, AgentMessageKind, AgentMessageRole, AgentSessionState, ApprovalDecision,
-        ApprovalInput, BudgetDimension, BudgetLimits, LeaseGuard, MissionDegradationInput,
-        MissionPlanInput, MissionPlanNode, MissionRecord, MissionUsageInput, NewAgentMessage,
-        NewAgentSession, NewTurnUsage, NodeRecord, RunRecord, SnapshotInput, TurnState,
-        UsageSource,
+        ApprovalInput, ApprovalRecord, BudgetDimension, BudgetLimits, LeaseGuard,
+        MissionDegradationInput, MissionPlanInput, MissionPlanNode, MissionRecord,
+        MissionUsageInput, NewAgentMessage, NewAgentSession, NewTurnUsage, NodeRecord, RunRecord,
+        SnapshotInput, TurnState, UsageSource,
     };
     use crate::schema::{BUSY_TIMEOUT_MS, SCHEMA_VERSION, V1_SCHEMA};
     use crate::{MAX_SEQ, SNAPSHOT_SCHEMA_VERSION};
@@ -6623,6 +6730,130 @@ mod tests {
                 2_000,
             )
             .expect("original request still consumable");
+    }
+
+    fn approval_tool_event(approval: &ApprovalRecord, kind: EventKind) -> EventInput {
+        EventInput {
+            event_id: EventId::new(),
+            kind,
+            mission_id: approval.mission_id,
+            run_id: approval.run_id,
+            node_id: Some(approval.node_id),
+            session_id: approval.session_id,
+            attempt_no: Some(approval.attempt_no),
+            trace_id: None,
+            payload: serde_json::json!({
+                "tool_call_id": approval.tool_call_id.to_string(),
+                "tool_name": &approval.tool_name,
+                "tool_version": approval.tool_version,
+                "request_hash": &approval.request_hash,
+            }),
+        }
+    }
+
+    #[test]
+    fn approval_tool_event_binds_to_consumed_approval_and_audits_atomically() {
+        let (mut store, mission, _run, node) = setup();
+        let input = approval_input(mission.mission_id, node.node_id, 10_000);
+        let tool_call_id = input.tool_call_id;
+        let request_hash = input.request_hash.clone();
+        let attempt_no = input.attempt_no;
+        let lease_token = input.lease_token.clone();
+        let approval = store.create_approval(&input).expect("create");
+
+        let pending_error = store
+            .append_approval_tool_event(
+                approval.approval_id,
+                &approval_tool_event(&approval, EventKind::NodeToolCall),
+                serde_json::json!({ "phase": "intent" }),
+                1_000,
+            )
+            .expect_err("not consumed");
+        assert!(matches!(pending_error, StoreError::ApprovalConflict(_)));
+
+        store
+            .decide_approval(
+                approval.approval_id,
+                ApprovalDecision::Approved,
+                "user",
+                1_000,
+            )
+            .expect("approve");
+        store
+            .consume_approval(
+                approval.approval_id,
+                tool_call_id,
+                &request_hash,
+                attempt_no,
+                &lease_token,
+                2_000,
+            )
+            .expect("consume");
+
+        store
+            .append_approval_tool_event(
+                approval.approval_id,
+                &approval_tool_event(&approval, EventKind::NodeToolCall),
+                serde_json::json!({ "phase": "intent" }),
+                3_000,
+            )
+            .expect("intent");
+        store
+            .append_approval_tool_event(
+                approval.approval_id,
+                &approval_tool_event(&approval, EventKind::NodeToolResult),
+                serde_json::json!({ "status": "ok" }),
+                4_000,
+            )
+            .expect("result");
+        assert!(store.verify_tool_audit_chain().expect("chain"));
+        let states = store
+            .side_effect_states(node.node_id, attempt_no)
+            .expect("states");
+        assert_eq!(states.len(), 1);
+        assert!(matches!(
+            states[0],
+            crate::records::SideEffectState::Completed
+        ));
+    }
+
+    #[test]
+    fn approval_tool_result_requires_existing_fact_row() {
+        let (mut store, mission, _run, node) = setup();
+        let input = approval_input(mission.mission_id, node.node_id, 10_000);
+        let tool_call_id = input.tool_call_id;
+        let request_hash = input.request_hash.clone();
+        let attempt_no = input.attempt_no;
+        let lease_token = input.lease_token.clone();
+        let approval = store.create_approval(&input).expect("create");
+        store
+            .decide_approval(
+                approval.approval_id,
+                ApprovalDecision::Approved,
+                "user",
+                1_000,
+            )
+            .expect("approve");
+        store
+            .consume_approval(
+                approval.approval_id,
+                tool_call_id,
+                &request_hash,
+                attempt_no,
+                &lease_token,
+                2_000,
+            )
+            .expect("consume");
+
+        let error = store
+            .append_approval_tool_event(
+                approval.approval_id,
+                &approval_tool_event(&approval, EventKind::NodeToolResult),
+                serde_json::json!({ "status": "ok" }),
+                3_000,
+            )
+            .expect_err("orphan result");
+        assert!(matches!(error, StoreError::Conflict(_)));
     }
 
     #[test]
