@@ -2,24 +2,44 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::Serialize;
+use tauri::Manager;
+
+use crate::sidecar::{SpawnedSidecar, READY_TIMEOUT};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum SidecarStatus {
+    #[default]
+    Stopped,
+    Starting,
+    Running,
+    Error,
+}
 
 #[derive(Debug, Clone, Serialize)]
 struct SidecarState {
     status: SidecarStatus,
     executable_path: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
     port: Option<u16>,
     base_url: Option<String>,
     token_configured: bool,
     last_error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum SidecarStatus {
-    Stopped,
-    Starting,
-    Running,
-    Error,
+#[derive(Debug, Clone, Serialize)]
+struct SidecarConfig {
+    executable_path: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    token_configured: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SidecarSession {
+    status: SidecarStatus,
+    base_url: String,
+    port: u16,
+    token: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -29,29 +49,51 @@ struct SidecarCommandError {
 }
 
 #[derive(Default)]
-struct SharedState {
-    inner: Option<SidecarState>,
+struct SidecarRuntime {
+    status: SidecarStatus,
+    executable_path: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    port: Option<u16>,
+    base_url: Option<String>,
+    token: Option<String>,
+    last_error: Option<String>,
+    process: Option<SpawnedSidecar>,
 }
 
-fn initial_state() -> SidecarState {
-    SidecarState {
-        status: SidecarStatus::Stopped,
-        executable_path: None,
-        port: None,
-        base_url: None,
-        token_configured: false,
-        last_error: None,
+impl SidecarRuntime {
+    fn state(&self) -> SidecarState {
+        SidecarState {
+            status: self.status,
+            executable_path: self.executable_path.clone(),
+            data_dir: self.data_dir.clone(),
+            port: self.port,
+            base_url: self.base_url.clone(),
+            token_configured: self.token.is_some(),
+            last_error: self.last_error.clone(),
+        }
+    }
+
+    fn config(&self) -> SidecarConfig {
+        SidecarConfig {
+            executable_path: self.executable_path.clone(),
+            data_dir: self.data_dir.clone(),
+            token_configured: self.token.is_some(),
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut process) = self.process.take() {
+            process.stop();
+        }
+        self.status = SidecarStatus::Stopped;
+        self.port = None;
+        self.base_url = None;
+        self.token = None;
+        self.last_error = None;
     }
 }
 
-fn locked_state(state: &Mutex<SharedState>) -> Result<SidecarState, SidecarCommandError> {
-    state
-        .lock()
-        .map(|shared| shared.inner.clone().unwrap_or_else(initial_state))
-        .map_err(|_| poisoned_state())
-}
-
-fn poisoned_state() -> SidecarCommandError {
+fn poisoned() -> SidecarCommandError {
     SidecarCommandError {
         code: "state_poisoned",
         message: "sidecar state lock is poisoned".to_owned(),
@@ -65,121 +107,248 @@ fn not_running(command: &str) -> SidecarCommandError {
     }
 }
 
-fn invalid_path(path: &str) -> SidecarCommandError {
+fn internal(message: String) -> SidecarCommandError {
     SidecarCommandError {
-        code: "invalid_executable_path",
-        message: format!("executable path is empty or not absolute: {path}"),
+        code: "internal_error",
+        message,
     }
 }
 
-fn placeholder_command(
-    state: &Mutex<SharedState>,
-    command: &str,
-    desired: SidecarStatus,
-) -> Result<SidecarState, SidecarCommandError> {
-    let mut shared = state.lock().map_err(|_| poisoned_state())?;
-    let mut next = shared.inner.clone().unwrap_or_else(initial_state);
-    if desired == SidecarStatus::Running {
-        if next.executable_path.as_deref().map(Path::is_file) != Some(true) {
-            return Err(invalid_path(
-                next.executable_path
-                    .as_ref()
-                    .and_then(|path| path.to_str())
-                    .unwrap_or(""),
-            ));
-        }
-    } else if next.status != SidecarStatus::Running {
-        return Err(not_running(command));
+fn start_failed(message: String) -> SidecarCommandError {
+    SidecarCommandError {
+        code: "sidecar_start_failed",
+        message,
     }
-    next.status = desired;
-    next.last_error = None;
-    shared.inner = Some(next.clone());
-    Ok(next)
+}
+
+fn invalid_request(message: String) -> SidecarCommandError {
+    SidecarCommandError {
+        code: "invalid_request",
+        message,
+    }
 }
 
 #[tauri::command]
 fn sidecar_status(
-    state: tauri::State<'_, Mutex<SharedState>>,
+    state: tauri::State<'_, Mutex<SidecarRuntime>>,
 ) -> Result<SidecarState, SidecarCommandError> {
-    locked_state(&state)
+    let runtime = state.lock().map_err(|_| poisoned())?;
+    Ok(runtime.state())
 }
 
 #[tauri::command]
-fn sidecar_start(
-    state: tauri::State<'_, Mutex<SharedState>>,
-    executable_path: Option<String>,
-    port: Option<u16>,
-    token: Option<String>,
-) -> Result<SidecarState, SidecarCommandError> {
-    let mut shared = state.lock().map_err(|_| poisoned_state())?;
-    let mut next = shared.inner.clone().unwrap_or_else(initial_state);
-    if let Some(path) = executable_path {
-        let path = PathBuf::from(path);
-        if path.as_os_str().is_empty() || !path.is_absolute() {
-            return Err(invalid_path(path.to_string_lossy().as_ref()));
-        }
-        next.executable_path = Some(path);
+fn sidecar_config(
+    state: tauri::State<'_, Mutex<SidecarRuntime>>,
+) -> Result<SidecarConfig, SidecarCommandError> {
+    let runtime = state.lock().map_err(|_| poisoned())?;
+    Ok(runtime.config())
+}
+
+#[tauri::command]
+fn sidecar_session(
+    state: tauri::State<'_, Mutex<SidecarRuntime>>,
+) -> Result<SidecarSession, SidecarCommandError> {
+    let runtime = state.lock().map_err(|_| poisoned())?;
+    if runtime.status != SidecarStatus::Running {
+        return Err(not_running("sidecar_session"));
     }
-    if let Some(port) = port {
-        next.port = Some(port);
-    }
-    next.token_configured = token.as_deref().is_some_and(|value| !value.is_empty());
-    let executable_is_file = next
-        .executable_path
-        .as_deref()
-        .map(Path::is_file)
-        .unwrap_or(false);
-    if !executable_is_file {
-        next.status = SidecarStatus::Error;
-        next.last_error = Some("executable path is not configured or not found".to_owned());
-    } else {
-        next.status = SidecarStatus::Starting;
-        next.last_error = Some("F01 provides process startup scaffolding only".to_owned());
-    }
-    shared.inner = Some(next.clone());
-    Ok(next)
+    let base_url = runtime
+        .base_url
+        .clone()
+        .ok_or_else(|| internal("base_url is not set".to_owned()))?;
+    let port = runtime
+        .port
+        .ok_or_else(|| internal("port is not set".to_owned()))?;
+    let token = runtime
+        .token
+        .clone()
+        .ok_or_else(|| internal("token is not set".to_owned()))?;
+    Ok(SidecarSession {
+        status: SidecarStatus::Running,
+        base_url,
+        port,
+        token,
+    })
 }
 
 #[tauri::command]
 fn sidecar_stop(
-    state: tauri::State<'_, Mutex<SharedState>>,
+    state: tauri::State<'_, Mutex<SidecarRuntime>>,
 ) -> Result<SidecarState, SidecarCommandError> {
-    placeholder_command(&state, "sidecar_stop", SidecarStatus::Stopped)
+    let mut runtime = state.lock().map_err(|_| poisoned())?;
+    runtime.stop();
+    Ok(runtime.state())
 }
 
 #[tauri::command]
-fn sidecar_config() -> Result<SidecarConfig, SidecarCommandError> {
-    Ok(SidecarConfig::default())
-}
+async fn sidecar_start(
+    state: tauri::State<'_, Mutex<SidecarRuntime>>,
+    executable_path: Option<String>,
+    data_dir: Option<String>,
+) -> Result<SidecarState, SidecarCommandError> {
+    let (executable, data_dir, token) = {
+        let mut runtime = state.lock().map_err(|_| poisoned())?;
+        if runtime.status == SidecarStatus::Running {
+            let alive = runtime
+                .process
+                .as_mut()
+                .map(|process| process.is_running())
+                .unwrap_or(false);
+            if alive {
+                return Ok(runtime.state());
+            }
+            runtime.process = None;
+        }
 
-#[derive(Debug, Clone, Serialize)]
-struct SidecarConfig {
-    executable_path: Option<PathBuf>,
-    port: Option<u16>,
-    data_dir: Option<PathBuf>,
-    token_configured: bool,
-}
+        let executable =
+            resolve_executable(executable_path.as_deref(), runtime.executable_path.as_deref())
+                .map_err(invalid_request)?;
+        let data_dir = resolve_data_dir(data_dir.as_deref(), runtime.data_dir.as_deref())
+            .map_err(invalid_request)?;
+        runtime.executable_path = Some(executable.clone());
+        runtime.data_dir = Some(data_dir.clone());
+        runtime.status = SidecarStatus::Starting;
+        runtime.last_error = None;
+        runtime.port = None;
+        runtime.base_url = None;
+        let token = crate::sidecar::random_token();
+        runtime.token = Some(token.clone());
+        (executable, data_dir, token)
+    };
 
-impl Default for SidecarConfig {
-    fn default() -> Self {
-        Self {
-            executable_path: None,
-            port: None,
-            data_dir: None,
-            token_configured: false,
+    let spawned = tauri::async_runtime::spawn_blocking(move || {
+        spawn_and_wait(executable, data_dir, &token)
+    })
+    .await
+    .map_err(|error| start_failed(format!("sidecar startup task failed: {error}")))?;
+
+    let mut runtime = state.lock().map_err(|_| poisoned())?;
+    match spawned {
+        Ok((process, host, port)) => {
+            runtime.process = Some(process);
+            runtime.status = SidecarStatus::Running;
+            runtime.port = Some(port);
+            runtime.base_url = Some(format!("http://{host}:{port}"));
+            runtime.last_error = None;
+            Ok(runtime.state())
+        }
+        Err(message) => {
+            runtime.process = None;
+            runtime.status = SidecarStatus::Error;
+            runtime.port = None;
+            runtime.base_url = None;
+            runtime.token = None;
+            runtime.last_error = Some(message.clone());
+            Err(start_failed(message))
         }
     }
 }
 
+fn spawn_and_wait(
+    executable: PathBuf,
+    data_dir: PathBuf,
+    token: &str,
+) -> Result<(SpawnedSidecar, String, u16), String> {
+    let mut process = SpawnedSidecar::spawn(executable, data_dir, token)?;
+    match process.wait_ready(READY_TIMEOUT) {
+        Ok((host, port)) => Ok((process, host, port)),
+        Err(message) => {
+            process.stop();
+            Err(message)
+        }
+    }
+}
+
+fn resolve_executable(argument: Option<&str>, current: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(value) = argument {
+        return existing_absolute_file(value, "executable");
+    }
+    if let Some(value) = std::env::var_os("HIVE_SERVER_EXE") {
+        let value = value.to_string_lossy().into_owned();
+        return existing_absolute_file(&value, "executable");
+    }
+    if let Some(value) = current {
+        if value.is_file() {
+            return Ok(value.to_path_buf());
+        }
+    }
+    let desktop = std::env::current_exe()
+        .map_err(|error| format!("cannot resolve desktop executable: {error}"))?;
+    let directory = desktop
+        .parent()
+        .ok_or_else(|| "desktop executable has no parent directory".to_owned())?;
+    let candidate = directory.join("hive-server.exe");
+    if candidate.is_file() {
+        Ok(candidate)
+    } else {
+        Err(format!(
+            "HIVE_SERVER_EXE is not set and no hive-server.exe found next to {}",
+            directory.display()
+        ))
+    }
+}
+
+fn existing_absolute_file(value: &str, label: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(value);
+    if !path.is_absolute() {
+        return Err(format!("{label} path must be absolute: {value}"));
+    }
+    if !path.is_file() {
+        return Err(format!("{label} path is not a file: {value}"));
+    }
+    Ok(path)
+}
+
+fn resolve_data_dir(argument: Option<&str>, current: Option<&Path>) -> Result<PathBuf, String> {
+    let candidate = if let Some(value) = argument {
+        Some(PathBuf::from(value))
+    } else if let Some(value) = std::env::var_os("HIVE_DATA_DIR") {
+        Some(PathBuf::from(value))
+    } else if let Some(value) = current {
+        return Ok(value.to_path_buf());
+    } else {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        Some(base.join("HiveDesktop").join("data"))
+    };
+
+    let candidate = candidate.expect("data dir candidate is always present");
+    let absolute = std::path::absolute(&candidate).map_err(|error| {
+        format!(
+            "cannot resolve data directory {}: {error}",
+            candidate.display()
+        )
+    })?;
+    std::fs::create_dir_all(&absolute).map_err(|error| {
+        format!(
+            "cannot create data directory {}: {error}",
+            absolute.display()
+        )
+    })?;
+    Ok(absolute)
+}
+
 pub fn run() {
-    tauri::Builder::default()
-        .manage(Mutex::new(SharedState::default()))
+    let app = tauri::Builder::default()
+        .manage(Mutex::new(SidecarRuntime::default()))
         .invoke_handler(tauri::generate_handler![
             sidecar_status,
             sidecar_start,
             sidecar_stop,
+            sidecar_session,
             sidecar_config
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run Hive Desktop");
+        .build(tauri::generate_context!())
+        .expect("failed to build Hive Desktop");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<Mutex<SidecarRuntime>>() {
+                if let Ok(mut runtime) = state.lock() {
+                    runtime.stop();
+                }
+            }
+        }
+    });
 }
