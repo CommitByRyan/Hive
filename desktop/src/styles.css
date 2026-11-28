@@ -26,6 +26,10 @@ body {
   min-height: 0;
 }
 
+.hive-route-slot[hidden] {
+  display: none;
+}
+
 .hive-app-header {
   display: flex;
   align-items: center;

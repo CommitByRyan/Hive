@@ -38,7 +38,7 @@ export function App() {
         </Panel>
       ) : null}
 
-      {route === "thread" ? (
+      <RouteSlot active={route === "thread"}>
         <ThreadPage
           snapshot={desktop.snapshot}
           loadingOlder={desktop.loadingOlder}
@@ -47,10 +47,14 @@ export function App() {
           onPostMessage={(content) => void desktop.postMessage(content)}
           posting={desktop.postingMessage}
         />
-      ) : null}
-      {route === "plan" ? <PlanPage snapshot={desktop.snapshot} control={desktop.planControl} /> : null}
-      {route === "review" ? <ReviewPage client={desktop.client} /> : null}
-      {route === "settings" ? (
+      </RouteSlot>
+      <RouteSlot active={route === "plan"}>
+        <PlanPage snapshot={desktop.snapshot} control={desktop.planControl} />
+      </RouteSlot>
+      <RouteSlot active={route === "review"}>
+        <ReviewPage client={desktop.client} />
+      </RouteSlot>
+      <RouteSlot active={route === "settings"}>
         <SettingsPage
           client={desktop.client}
           models={desktop.models}
@@ -61,8 +65,16 @@ export function App() {
           saving={desktop.savingSettings}
           resetting={desktop.resettingSettings}
         />
-      ) : null}
+      </RouteSlot>
     </AppShell>
+  );
+}
+
+function RouteSlot({ active, children }: { active: boolean; children: React.ReactNode }) {
+  return (
+    <div className="hive-route-slot" hidden={!active}>
+      {children}
+    </div>
   );
 }
 
