@@ -79,7 +79,7 @@ H14 已验证真实 Mission 闭环：Mission `m_e61a4eca-3cc7-4a8e-9910-2aa2c6cc
 
 - H14：生产 CSP（含 Tauri IPC 与 loopback SSE）、B05 retry 活跃循环 fail-closed、merge `audit_error` 故障注入、EventKind 显式 legacy、Magpie `quota.reset_at` 数字字符串兼容、真实 DeepSeek Mission。
 - H15：Settings token 只读语义、409 显示 `HTTP 409 · mission_not_accepting_messages`、`sidecar_start` 并发去重、QA 默认数据目录隔离、四页 `React.memo`、theme/shell/route 扩展挂点。
-- 证据：Rust `scripts/verify.ps1` → `All checks passed`，470 passed / 1 ignored；桌面 `npm run build` exit 0；main `vitest` 35 passed / 1 skipped；portable zip 7,008,086 B、SHA-256 `f17033f074254abb868db1008ec44587e2a4454457bf260525fce9b2f2c1d959`，正常 QA PASS、故障注入 exit 1 且无残留；四页/409/Tab/920×660 截图齐全。
+- 证据：Rust `scripts/verify.ps1` → `All checks passed`，470 passed / 1 ignored；桌面 `npm run build` exit 0；main `vitest` 35 passed / 1 skipped；portable zip 7,008,085 B、SHA-256 `a0c2e050ade45e681cd70e8f08c9c7de90baa269efb0d2222d07733f258528de`，正常 QA PASS、故障注入 exit 1 且无残留；四页/409/Tab/920×660 截图齐全。
 
 ## 7. 遗留与边界
 

@@ -5,8 +5,8 @@
 ## 1. 交付物
 
 - 路径：`outputs/desktop/HiveDesktop-0.1.0-win-x64.zip`
-- 大小：7,008,086 bytes（6.68 MiB）
-- SHA-256：`f17033f074254abb868db1008ec44587e2a4454457bf260525fce9b2f2c1d959`
+- 大小：7,008,085 bytes（6.68 MiB）
+- SHA-256：`a0c2e050ade45e681cd70e8f08c9c7de90baa269efb0d2222d07733f258528de`
 - 同名 `.sha256` 文件：`outputs/desktop/HiveDesktop-0.1.0-win-x64.zip.sha256`
 
 包内文件（全部列入 `SHA256SUMS.txt`）：
@@ -23,7 +23,7 @@
 当前逐文件哈希：
 
 ```text
-aa36dd560b95c9ca7fe700cfab16015bfa66eb53ffbdd5d5968797dfdb216897  hive-desktop.exe
+79dcdeeb7fc7bce462476feaf85dcabcb94744b88281aee140eacb32b18577a4  hive-desktop.exe
 df0f234c0a92c02b1922b4f7f5e09130e98d9fd209978def678094251cebd823  hive-server.exe
 686107594573edb19766cb35bd89c5d147a7ef02e1e465acf9d53a415660e1d4  INSTALL.txt
 3398b7b24f2c17773abc47b0636a545b23ea2f2ba69e400197158dc7051486fe  README.txt
@@ -100,12 +100,12 @@ pwsh -NoProfile -File desktop/scripts/qa-portable.ps1
 真实输出（节选）：
 
 ```text
-zip sha256: f17033f074254abb868db1008ec44587e2a4454457bf260525fce9b2f2c1d959
-zip size:   7008086 bytes
+zip sha256: a0c2e050ade45e681cd70e8f08c9c7de90baa269efb0d2222d07733f258528de
+zip size:   7008085 bytes
 ==> launch through the packaged launcher
 PASS window title: Hive Desktop
-PASS sidecar pid: 28984
-PASS loopback port: 59808
+PASS sidecar pid: 2284
+PASS loopback port: 58076
 PASS /api/health/live -> 200 {"ok":true,"status":"live"}
 PASS /api/health without token -> 401
 PASS /api/health with bogus token -> 401
