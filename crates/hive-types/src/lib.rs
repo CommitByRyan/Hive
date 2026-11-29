@@ -898,11 +898,65 @@ impl EventKind {
             }),
         }
     }
+
+    /// Parse a legacy snake_case JSON kind into its canonical variant.
+    ///
+    /// Dotted (`node.tool_started`) is the only canonical wire form. The old
+    /// snake_case spelling is accepted only for these known historical values;
+    /// a generic "first `_` becomes `.`" rule would turn a future event domain
+    /// containing an underscore (for example `agent_session.created`) into a
+    /// different, ambiguous kind, so unknown and ambiguous spellings are
+    /// rejected instead.
+    pub fn parse_legacy(value: &str) -> Result<Self, HiveError> {
+        match value {
+            "mission_created" => Ok(Self::MissionCreated),
+            "mission_started" => Ok(Self::MissionStarted),
+            "plan_created" => Ok(Self::PlanCreated),
+            "plan_revised" => Ok(Self::PlanRevised),
+            "plan_degraded" => Ok(Self::PlanDegraded),
+            "node_ready" => Ok(Self::NodeReady),
+            "node_started" => Ok(Self::NodeStarted),
+            "node_turn" => Ok(Self::NodeTurn),
+            "node_thought" => Ok(Self::NodeThought),
+            "node_tool_call" => Ok(Self::NodeToolCall),
+            "node_tool_started" => Ok(Self::NodeToolStarted),
+            "node_tool_result" => Ok(Self::NodeToolResult),
+            "node_approval_requested" => Ok(Self::NodeApprovalRequested),
+            "node_approval_decided" => Ok(Self::NodeApprovalDecided),
+            "node_needs_recovery" => Ok(Self::NodeNeedsRecovery),
+            "node_succeeded" => Ok(Self::NodeSucceeded),
+            "node_failed" => Ok(Self::NodeFailed),
+            "node_budget_exceeded" => Ok(Self::NodeBudgetExceeded),
+            "node_cancelled" => Ok(Self::NodeCancelled),
+            "node_skipped" => Ok(Self::NodeSkipped),
+            "mission_summary" => Ok(Self::MissionSummary),
+            "mission_done" => Ok(Self::MissionDone),
+            "mission_failed" => Ok(Self::MissionFailed),
+            "mission_paused" => Ok(Self::MissionPaused),
+            "mission_resumed" => Ok(Self::MissionResumed),
+            "mission_cancelled" => Ok(Self::MissionCancelled),
+            "message_user" => Ok(Self::MessageUser),
+            "routine_created" => Ok(Self::RoutineCreated),
+            "routine_updated" => Ok(Self::RoutineUpdated),
+            "routine_deleted" => Ok(Self::RoutineDeleted),
+            "routine_triggered" => Ok(Self::RoutineTriggered),
+            "routine_error" => Ok(Self::RoutineError),
+            "artifact_saved" => Ok(Self::ArtifactSaved),
+            "handoff_created" => Ok(Self::HandoffCreated),
+            "model_retry" => Ok(Self::ModelRetry),
+            "model_fallback" => Ok(Self::ModelFallback),
+            other => Err(HiveError::InvalidState {
+                kind: "EventKind",
+                value: other.to_owned(),
+            }),
+        }
+    }
 }
 
 /// `EventKind` JSON must match the dotted wire/DB form (`mission.paused`).
-/// Deserialization also accepts the legacy snake_case form (`mission_paused`)
-/// so pre-existing `events.envelope_json` rows still read back.
+/// Deserialization also accepts the known legacy snake_case form
+/// (`mission_paused`) so pre-existing `events.envelope_json` rows still read
+/// back. Unknown or ambiguous spellings are rejected.
 impl Serialize for EventKind {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -931,13 +985,7 @@ impl<'de> Deserialize<'de> for EventKind {
                 E: de::Error,
             {
                 EventKind::parse(value)
-                    .or_else(|_| {
-                        let legacy = value
-                            .split_once('_')
-                            .map(|(domain, rest)| format!("{domain}.{rest}"))
-                            .unwrap_or_else(|| value.to_owned());
-                        EventKind::parse(&legacy)
-                    })
+                    .or_else(|_| EventKind::parse_legacy(value))
                     .map_err(|_| de::Error::custom(format!("unknown event kind `{value}`")))
             }
         }
@@ -1492,6 +1540,29 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<EventKind>("\"node.tool_started\"").expect("dotted node"),
             EventKind::NodeToolStarted
+        );
+        assert_eq!(
+            serde_json::from_str::<EventKind>("\"node_needs_recovery\"").expect("legacy recovery"),
+            EventKind::NodeNeedsRecovery
+        );
+        assert_eq!(
+            serde_json::from_str::<EventKind>("\"node_approval_requested\"")
+                .expect("legacy approval"),
+            EventKind::NodeApprovalRequested
+        );
+        assert_eq!(
+            EventKind::parse_legacy("model_fallback").expect("legacy model fallback"),
+            EventKind::ModelFallback
+        );
+        assert_eq!(
+            EventKind::parse_legacy("routine_triggered").expect("legacy routine"),
+            EventKind::RoutineTriggered
+        );
+        assert!(serde_json::from_str::<EventKind>("\"node.unknown\"").is_err());
+        assert!(serde_json::from_str::<EventKind>("\"node_unknown\"").is_err());
+        assert!(
+            serde_json::from_str::<EventKind>("\"agent_session_created\"").is_err(),
+            "an underscore-bearing domain must not be misread as a legacy alias"
         );
     }
 

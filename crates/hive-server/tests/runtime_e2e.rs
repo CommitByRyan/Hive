@@ -1042,6 +1042,92 @@ async fn global_node_semaphore_caps_parallelism_across_missions() {
 }
 
 #[tokio::test]
+async fn retry_node_with_active_loop_returns_409_without_orphan_ready() {
+    let dir = TempDir::new("retry-active");
+    let db_path = dir.path().join("hive.db");
+    let (mission_id, node_id, run_id) = {
+        let mut store = Store::open(&db_path).expect("store");
+        let mission = store
+            .create_mission("retry-active", "blocked retry", 1)
+            .expect("mission");
+        let (_, run) = store
+            .claim_mission_for_execution(mission.mission_id, 2)
+            .expect("claim");
+        let node_id = NodeId::new();
+        store
+            .install_mission_plan(
+                mission.mission_id,
+                run.run_id,
+                &plan_input(&[node_id], false),
+                3,
+            )
+            .expect("plan");
+        (mission.mission_id, node_id, run.run_id)
+    };
+
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let transport = Arc::new(ConcurrencyTransport {
+        active: AtomicUsize::new(0),
+        maximum: AtomicUsize::new(0),
+        started: started_tx,
+        release: Mutex::new(release_rx),
+    });
+    let started = Arc::new(Mutex::new(started_rx));
+    let store = Store::open(&db_path).expect("reopen");
+    let (state, app) = app_for(&dir, store, catalog(), config(&dir), transport.clone());
+
+    assert!(state.recover_missions().is_empty());
+    recv_started(&started).await;
+
+    {
+        let mut store = state.store.lock().expect("store lock");
+        let node = store.get_node(node_id).expect("node").expect("row");
+        assert_eq!(node.state, NodeState::Running);
+        store
+            .transition_node_and_emit(
+                node_id,
+                NodeState::NeedsRecovery,
+                &EventInput {
+                    event_id: EventId::new(),
+                    kind: EventKind::NodeNeedsRecovery,
+                    mission_id,
+                    run_id: Some(run_id),
+                    node_id: Some(node_id),
+                    session_id: None,
+                    attempt_no: Some(AttemptNo::FIRST),
+                    trace_id: None,
+                    payload: json!({"reason": "test_lease_expired"}),
+                },
+                hive_store::now_ms(),
+            )
+            .expect("needs recovery");
+    }
+
+    let retry = app
+        .clone()
+        .oneshot(post_json(&format!("/api/nodes/{node_id}/retry"), json!({})))
+        .await
+        .expect("retry");
+    assert_eq!(retry.status(), StatusCode::CONFLICT);
+    let body = json_body(retry).await;
+    assert_eq!(body["error"]["code"], "mission_already_active");
+
+    {
+        let store = state.store.lock().expect("store lock");
+        let node = store.get_node(node_id).expect("node").expect("row");
+        assert_eq!(
+            node.state,
+            NodeState::NeedsRecovery,
+            "retry on an active mission must not leave an orphan ready node"
+        );
+    }
+
+    release_tx.send(()).expect("release blocked worker");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
 async fn planner_budget_overrun_fails_the_mission_without_installing_nodes() {
     let dir = TempDir::new("budget");
     let db_path = dir.path().join("hive.db");

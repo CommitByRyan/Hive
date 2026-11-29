@@ -28,6 +28,23 @@ fn default_function_kind() -> String {
     "function".to_owned()
 }
 
+/// Deserialize an optional integer that Magpie may send as a JSON number, a
+/// numeric string, or `null` (its stream `usage.quota.reset_at` is a numeric
+/// string). Invalid shapes are treated as `None`, matching the lenient wire
+/// parsing policy.
+pub(crate) fn de_opt_i64_tolerant<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(match value {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => number.as_i64(),
+        Some(Value::String(text)) => text.parse::<i64>().ok(),
+        Some(_) => None,
+    })
+}
+
 #[derive(Deserialize, Serialize)]
 struct ReasoningRequest {
     effort: String,
@@ -548,7 +565,7 @@ pub struct QuotaInfo {
     pub model: Option<String>,
     #[serde(default)]
     pub percent: Option<f32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_opt_i64_tolerant")]
     pub reset_at: Option<i64>,
     #[serde(default)]
     pub shared_models: Option<Vec<String>>,
@@ -697,6 +714,24 @@ mod tests {
             serde_json::from_str(r#"{"index":0,"finish_reason":null,"delta":{}}"#)
                 .expect("null finish reason parses");
         assert!(choice.finish_reason.is_none());
+    }
+
+    #[test]
+    fn stream_chunk_accepts_numeric_string_quota_reset_at() {
+        let chunk: ChatChunk = serde_json::from_str(
+            r#"{
+                "id":"c1","object":"chat.completion.chunk","created":1795956614,
+                "model":"auto/deepseek-v4.1-flash","choices":[],
+                "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,
+                    "quota":{"model":"deepseek-v4.1-flash","percent":0,
+                        "reset_at":"1796042665","shared_models":[]}}
+            }"#,
+        )
+        .expect("numeric-string quota reset_at parses");
+        assert_eq!(
+            chunk.usage.expect("usage").quota.expect("quota").reset_at,
+            Some(1796042665)
+        );
     }
 
     #[test]

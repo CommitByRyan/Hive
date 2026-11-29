@@ -1629,7 +1629,7 @@ fn worktree_app(root: &Path) -> Router {
     build_router(state)
 }
 
-fn worktree_app_with_node(root: &Path, node_id: NodeId) -> Router {
+fn worktree_state_with_node(root: &Path, node_id: NodeId) -> (AppState, Router) {
     let mut store = Store::open_in_memory().expect("store");
     let mission = store.create_mission("m", "g", 0).expect("mission");
     let run = store.create_run(mission.mission_id, 0).expect("run");
@@ -1644,7 +1644,12 @@ fn worktree_app_with_node(root: &Path, node_id: NodeId) -> Router {
         8765,
     )
     .with_workspace_root(root.to_path_buf());
-    build_router(state)
+    let app = build_router(state.clone());
+    (state, app)
+}
+
+fn worktree_app_with_node(root: &Path, node_id: NodeId) -> Router {
+    worktree_state_with_node(root, node_id).1
 }
 
 fn url_encode(value: &str) -> String {
@@ -1997,6 +2002,88 @@ async fn approving_merge_executes_and_audits_tool_lifecycle() {
     assert!(
         has_kind("node.tool_result"),
         "missing result event: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn merge_result_audit_failure_preserves_merge_and_reports_audit_error() {
+    let dir = TempDir::new("worktree-merge-audit-fail");
+    init_repo(dir.path());
+    let manager = WorktreeManager::new(dir.path().to_path_buf());
+    let node = NodeId::new();
+    let handle = manager.create(node, "HEAD").expect("create");
+    std::fs::write(handle.path.join("feature.txt"), b"feature\n").expect("write");
+    git(&handle.path, &["add", "feature.txt"]);
+    git(&handle.path, &["commit", "-q", "-m", "feature"]);
+    let base_head = head_sha(dir.path());
+    let (state, app) = worktree_state_with_node(dir.path(), node);
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/worktrees/{}/merge", node.prefixed()),
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let approval_body = json_body(response).await;
+    let approval_id = approval_body["approval"]["id"].as_str().unwrap().to_owned();
+    let mission_id = approval_body["approval"]["mission_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tool_call_id = approval_body["approval"]["tool_call_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    state.set_merge_audit_failure_for_testing(true);
+
+    let response = app
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/approvals/{approval_id}"),
+            json!({"decision": "approve"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["approval"]["state"], "approved");
+    assert_eq!(body["merge"]["status"], "merged");
+    assert_eq!(body["merge"]["audit_error"]["code"], "merge_audit_failed");
+    assert_ne!(
+        head_sha(dir.path()),
+        base_head,
+        "the real merge outcome must be preserved when result audit fails"
+    );
+    let merged = std::fs::read_to_string(dir.path().join("feature.txt")).expect("merged file");
+    assert!(
+        merged.contains("feature"),
+        "unexpected merged file: {merged:?}"
+    );
+
+    let response = app
+        .oneshot(get(&format!("/api/missions/{mission_id}")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    let events = body["events"].as_array().expect("events");
+    let has_kind = |kind: &str| {
+        events.iter().any(|event| {
+            event["kind"] == kind
+                && event["payload"]["tool_call_id"].as_str() == Some(tool_call_id.as_str())
+        })
+    };
+    assert!(
+        has_kind("node.tool_call"),
+        "intent audit must still persist: {events:?}"
+    );
+    assert!(
+        !has_kind("node.tool_result"),
+        "injected result audit failure must not persist a result event: {events:?}"
     );
 }
 

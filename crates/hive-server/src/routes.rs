@@ -1034,6 +1034,15 @@ fn merge_tool_store_error(error: hive_store::StoreError) -> ApiError {
 /// reported truthfully by the caller; an audit failure must never turn a
 /// completed merge/conflict into a 500.
 fn record_merge_result(state: &AppState, approval: &ApprovalRecord, extra: Value) -> Option<Value> {
+    if state
+        .merge_audit_fail
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return Some(json!({
+            "code": "merge_audit_failed",
+            "message": "injected merge result audit failure",
+        }));
+    }
     match emit_merge_tool_event(state, approval, EventKind::NodeToolResult, extra) {
         Ok(_) => None,
         Err(error) => Some(json!({ "code": error.code, "message": error.message })),
@@ -1353,6 +1362,33 @@ pub async fn retry_node(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let node_id = parse_node_id(&id)?;
+    // Fail closed before mutating the node: read the current state and refuse
+    // to transition while the mission still has an active execution loop. The
+    // active scheduler keeps node state in memory, so a node flipped to `ready`
+    // here would otherwise never be picked up.
+    let mission_id = {
+        let store = state.store.lock().map_err(|_| ApiError::store_lock())?;
+        let node = store
+            .get_node(node_id)
+            .map_err(ApiError::store)?
+            .ok_or_else(|| ApiError::not_found("not_found", format!("node {node_id}")))?;
+        if node.state != NodeState::NeedsRecovery {
+            return Err(ApiError::conflict(
+                "node_not_retryable",
+                format!("node {node_id} is {}, expected needs_recovery", node.state),
+            ));
+        }
+        node.mission_id
+    };
+    {
+        let missions = state.missions.lock().map_err(|_| ApiError::store_lock())?;
+        if missions.contains_key(&mission_id) {
+            return Err(ApiError::conflict(
+                "mission_already_active",
+                "mission execution loop is active; retry the node again once it finishes",
+            ));
+        }
+    }
     let (node, envelope) = {
         let mut store = state.store.lock().map_err(|_| ApiError::store_lock())?;
         store

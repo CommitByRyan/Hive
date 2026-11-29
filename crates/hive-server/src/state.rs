@@ -38,6 +38,7 @@ pub struct AppState {
     pub(crate) missions: Arc<Mutex<HashMap<MissionId, Arc<runtime::MissionHandle>>>>,
     pub(crate) node_slots: Arc<Semaphore>,
     pub(crate) workspace_root: Option<PathBuf>,
+    pub(crate) merge_audit_fail: Arc<AtomicBool>,
     pub mode: String,
     pub host: String,
     pub port: u16,
@@ -65,6 +66,7 @@ impl AppState {
             missions: Arc::new(Mutex::new(HashMap::new())),
             node_slots: Arc::new(Semaphore::new(runtime::DEFAULT_GLOBAL_MAX_PARALLEL)),
             workspace_root: None,
+            merge_audit_fail: Arc::new(AtomicBool::new(false)),
             mode,
             host,
             port,
@@ -74,6 +76,16 @@ impl AppState {
         global_metrics().set_approval_pending(0);
         state.start_event_bridge();
         state
+    }
+
+    /// Test-only seam for merge audit fault injection.
+    ///
+    /// When enabled, the next merge result audit write (`node.tool_result`) is
+    /// rejected before touching the store, so the real merge outcome is
+    /// preserved while `audit_error` is reported. Production paths never
+    /// enable this flag.
+    pub fn set_merge_audit_failure_for_testing(&self, enabled: bool) {
+        self.merge_audit_fail.store(enabled, Ordering::Relaxed);
     }
 
     /// Configure the bearer token required for `/api/*` requests.
@@ -338,6 +350,7 @@ impl Clone for AppState {
             missions: self.missions.clone(),
             node_slots: self.node_slots.clone(),
             workspace_root: self.workspace_root.clone(),
+            merge_audit_fail: self.merge_audit_fail.clone(),
             mode: self.mode.clone(),
             host: self.host.clone(),
             port: self.port,
