@@ -3,15 +3,15 @@
 > 唯一操作看板。所有对话先读本文件及自己的 runbook。
 > 只有 H00 总控可以修改本文件；其他阶段通过 handoff 汇报，不直接改白板。
 > 约定：完成的对话**不归档**，保留在侧栏供回看；归档记录当前为空。
-> 最近更新：2026-11-29（F01–F09 + A01 独立审计全部合入；Desktop 集成门 pass，P2/P3 待硬化）
+> 最近更新：2026-11-29（H14/H15 硬化已合并；A01 P2/P3 全部关闭；真实 DeepSeek V4.1 Flash Mission 闭环）
 
 ## 当前门
 
 **Hive Desktop 集成门**
 
-目标：把已合并的 F01 Tauri 壳、F02 设计系统、F03 数据层、F04 Thread、F05 Plan、F06 Review、F07 Settings 接成可运行桌面；真实 sidecar、token/ready 握手、MissionSession 与四个视图的 controller 必须闭环。F08 已合入 main `a641317`+`a73ab91`，F09 portable 打包/QA 已合入 main `3ac12db`+`e515cd7`，A01 独立审计已合入 main `76593ff`（桌面白板 `9f2e0b7`）。A01 verdict `pass`，P0/P1=0；独立验收确认四页常驻、Settings 选择跨路由保留、token 不落 URL/storage、关窗无残留，portable QA 正常路径两次 PASS，故障注入下只清理本次实例、不误杀既有实例。当前代码基线 `e515cd7`（A01 与白板/编排文档提交另计，HEAD 以 `git log -1` 为准），Rust `scripts/verify.ps1` 上次为 `All checks passed`，467 passed / 1 ignored；P2=2（CSP null、B05 retry 边界）与 P3=7 待后续硬化。
+目标：把已合并的 F01 Tauri 壳、F02 设计系统、F03 数据层、F04 Thread、F05 Plan、F06 Review、F07 Settings 接成可运行桌面；真实 sidecar、token/ready 握手、MissionSession 与四个视图的 controller 必须闭环。F08 已合入 main `a641317`+`a73ab91`，F09 portable 打包/QA 已合入 main `3ac12db`+`e515cd7`，A01 独立审计已合入 main `76593ff`（桌面白板 `9f2e0b7`）。A01 verdict `pass`，P0/P1=0。H14 后端硬化与真实模型验收已合入 main `e5dfd7b`，H15 桌面交互与 UI 扩展已合入 main `55fc42e`：A01 的 P2=2（CSP、B05 retry）与 P3=7 全部关闭；真实 Magpie + DeepSeek V4.1 Flash Mission `m_e61a4eca-3cc7-4a8e-9910-2aa2c6cc629d` 终态 `done`，transcript 1 turn / 1 assistant，模型 `auto/deepseek-v4.1-flash` 真实落库。Rust `scripts/verify.ps1` 复跑 `All checks passed`，470 passed / 1 ignored；桌面 `npm run build` 通过、`vitest` 35 passed / 1 skipped；portable zip 7,008,086 B、SHA-256 `f17033f074254abb868db1008ec44587e2a4454457bf260525fce9b2f2c1d959`，正常 QA PASS（临时 LOCALAPPDATA，用户默认目录未写）、故障注入 exit 1 且无残留。当前代码基线 `55fc42e`（最终打包/白板提交另计，HEAD 以 `git log -1` 为准）。剩余：安装器/签名 blocked-on-user；retry 极窄 TOCTOU、CSP 未从 WebView console 抓零 violation 等非阻塞残余已记录。
 
-状态：`done, pass（P2/P3 硬化 backlog 已登记）`
+状态：`done, pass（A01 P2/P3 已关闭；portable 最终包已重建）`
 
 ## 已关闭发布门：0.1.2 实时事件修复发布
 
@@ -80,6 +80,8 @@ W3 / D03 完成：B04 Review 后端以 worktree `427013f..1c6c2fa` 交付 6 个�
 | D07 | Desktop F08 主入口与 sidecar 集成 | done, merged `a641317`+`a73ab91`; independent pass | D06 |
 | D08 | Desktop F09 打包、安装与 QA | done, merged `3ac12db`+`e515cd7`; portable QA pass; 安装器/签名 blocked-on-user | D07 |
 | D09 | Desktop A01 独立审计 | done, merged `76593ff`; verdict pass, P0/P1=0; P2/P3 backlog | D08 |
+| H14 | Desktop 后端硬化与真实模型 | done, merged `e5dfd7b`; CSP/retry/audit_error/EventKind + 真实 Mission; verified 470/1 | D09 |
+| H15 | Desktop 交互收口与 UI 扩展 | done, merged `55fc42e`; token 只读/409/sidecar 并发/QA 隔离/UI 扩展层; build + 32/4 | D09 |
 
 ## 活跃工作
 
@@ -116,6 +118,8 @@ W3 / D03 完成：B04 Review 后端以 worktree `427013f..1c6c2fa` 交付 6 个�
 | B06 | 可见对话 `01a21292-01dc-7a10-9460-545f221ad338`（`qoder-cn/hmodel` max） | `hive-llm` 真实目录、`ChatRequest/AgentSpec/NodeSpec` effort、执行前 fail-closed 校验；不改 schema | `.codex/worktrees/37c6/Hive`，基线 `83a0068` | done, merged `c156b32`, verified 408/1 |
 | B05 | 可见对话 `01a212ba-6539-7ec2-89b8-fb6d1f1e9f3b`（首发 `qoder-cn/hmodel` max；后续 `auto/deepseek-v4-pro` xhigh） | 新建 `hive-planner`；server 驱动 `ThreadedExecutor`；`delta_tx` 生产者；pause/cancel/retry；必须走 `AppState::model_gateway` | `.codex/worktrees/b05a/Hive`，`40acc8d..c40fe5e` | done, merged `6b3e28c..1fe4995`, verified 433/1; audit pass P0/P1=0 |
 | B04 | 可见对话 `01a21358-91c1-73e3-bfd3-6ad8218ad7a2`（`auto/deepseek-v4-pro` xhigh）；修复与复审由 H00 + 独立审计 `auto/kimi-k3.1-pro` high | worktree/status/diff/merge preview→approval/approval diff；approve 后真实 merge（互斥/消费/漂移校验/工具事件）；`hive-workspace` 读侧 + `hive-server` 路由；不改 schema | `C:\Users\24096\.codex\worktrees\b04a\Hive`，`427013f..1c6c2fa` | done, merged `fff2966..8fc3be6`, verified 454/1; audit pass P0/P1=0 |
+| H14 | 可见对话 `01a22741-2c5c-77e2-974c-1ae4ba77f612`（`auto/deepseek-v4-pro` xhigh） | `hive-server`/`hive-store`/`hive-types`/`hive-llm`（仅必要）、`desktop/src-tauri/tauri.conf.json`、ADR、`REAL_MODEL.md`；CSP、retry fail-closed、audit_error 故障注入、EventKind 显式 legacy、真实 Magpie Mission | `C:\Users\24096\.codex\worktrees\ed5d\Hive`，分支 `codex/h14-hardening`，基线 `740229e` | done, merged `e5dfd7b`; verify 470/1; 真实 Mission done |
+| H15 | 可见对话 `01a22741-5e39-75a3-87e3-c2cf73ac46af`（首发 `auto/glm-5.3` max，WorkBuddy 429 后 `auto/deepseek-v4.1-flash` high 收尾） | `desktop/src/**`、`desktop/scripts/qa-portable.ps1`、`UI_EXTENSION.md`、`ANTIGRAVITY_HANDOFF.md`；Settings token 只读、409 展示、memo、sidecar 并发、QA 隔离、主题/壳挂点 | `C:\Users\24096\.codex\worktrees\4ee9\Hive`，分支 `codex/h15-ui-extension`，基线 `740229e` | done, merged `55fc42e`; build + 32/4; portable QA PASS |
 
 合并基线：`7539078`（0.1.2 发布证据提交；主仓复验 `All checks passed`，354 passed / 1 ignored）。H08、H06b、H06c、H10、H03b-1、H09a、H03b-2、H06d-2、H09b、H09d、H03b-3、H03b-4、H09c、H11、H13 的测试均作为不退化门槛；V6 已由 H09b 落地并冻结，H11/H12/0.1.1/0.1.2 未改迁移 SQL。
 
@@ -271,4 +275,7 @@ R08 审计结论：无 P0。P1-1/P1-2 已由 H09d 修复（启动恢复接线、
 | 2026-11-25 | B06 | 真实 Magpie 目录、`reasoning_effort` 贯通、未配置目录默认拒绝、HungerG low/high/max | worktree `310aeea` → main `c156b32`；`scripts/verify.ps1` 408 passed / 1 ignored；独立审计 P0/P1/P2 清零 |
 | 2026-11-25 | B05 | `hive-planner`、server 执行循环、`delta_tx`、pause/cancel/retry、恢复、并发/预算、追加消息新 Run | worktree `c40fe5e` → main `6b3e28c..1fe4995`；`scripts/verify.ps1` 433 passed / 1 ignored；独立审计 `pass`，P0/P1=0；P2 retry 活跃循环边界、P3 死代码待后续 |
 | 2026-11-26 | B04 | worktree 列表/status/diff、merge preview→approval、approval diff；approve 后真实 merge（全临界区互斥、`consume_approval` 防重放、base/branch/lease 漂移校验、tool 事件审计） | worktree `1c6c2fa` → main `fff2966..8fc3be6`；`scripts/verify.ps1` 454 passed / 1 ignored；独立审计两轮后 `pass`，P0/P1=0；P2 统一 tool_calls/tool_audit、fs.write diff 根、spawn_blocking 待后续 |
+| 2026-11-29 | H14 | CSP 生产白名单、B05 retry 活跃循环 fail-closed、merge audit_error 故障注入、EventKind 显式 legacy、Magpie `quota.reset_at` 数字字符串兼容、真实 DeepSeek V4.1 Flash Mission | worktree `26b013b` → main `e5dfd7b`；`scripts/verify.ps1` 470 passed / 1 ignored；Mission `m_e61a4eca…629d` 终态 done，transcript 1 turn / 1 assistant；CSP release 壳窗口/sidecar/SSE 验证通过 |
+| 2026-11-29 | H15 | Settings token 只读、409 显示 HTTP 状态、sidecar_start 并发去重、QA 临时 LOCALAPPDATA 隔离、四页 memo、主题/壳/route 扩展挂点、UI_EXTENSION/ANTIGRAVITY_HANDOFF | worktree `bf00733` → main `55fc42e`；`npm run build` exit 0；`vitest` 32 passed / 4 skipped；portable QA PASS，用户默认数据目录未写；四页/409/Tab/920×660 截图 |
+| 2026-11-29 | H00 收口 | H14/H15 合并后重建 portable zip、main 复验、PACKAGING/ANTIGRAVITY 交接收口 | zip 7,008,086 B、SHA-256 `f17033f0…1d959`；QA PASS + `-FailAfterLaunch` exit 1 无残留；main `verify.ps1` 470/1；`vitest` 35 passed / 1 skipped |
 

@@ -46,4 +46,3 @@
 - 真实 UI：四页空态/数据态、Tab 焦点环、错误态（含 `HTTP 409 · mission_not_accepting_messages`）、窗口缩放 900–1400px、Settings token 只读说明。
 - 便携包：`pwsh -NoProfile -File desktop/scripts/qa-portable.ps1`
 - 合并前确认 CSS diff 中未引入 view 级硬编码颜色、未卸载 route slot、未改变四页信息架构。
-

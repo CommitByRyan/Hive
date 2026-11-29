@@ -1,12 +1,12 @@
 # Hive Desktop 打包与验收（F09）
 
-> 结论先行：`HiveDesktop-0.1.0-win-x64.zip` 是可解压即用的 Windows x64 portable 包，自动 QA 与真实 UI QA 均通过。没有安装器、没有代码签名，这两项仍为 `blocked-on-user`。
+> 结论先行：`HiveDesktop-0.1.0-win-x64.zip` 是可解压即用的 Windows x64 portable 包，自动 QA 与真实 UI QA 均通过。没有安装器、没有代码签名，这两项仍为 `blocked-on-user`。本页数据已按 H14/H15 合并后的 main 重建（2026-11-29）。
 
 ## 1. 交付物
 
 - 路径：`outputs/desktop/HiveDesktop-0.1.0-win-x64.zip`
-- 大小：7,008,715 bytes（6.68 MiB）
-- SHA-256：`8aa6ec56ab61effcd9146943225fa883dd4461c035239365511dc20dfdd811ee`
+- 大小：7,008,086 bytes（6.68 MiB）
+- SHA-256：`f17033f074254abb868db1008ec44587e2a4454457bf260525fce9b2f2c1d959`
 - 同名 `.sha256` 文件：`outputs/desktop/HiveDesktop-0.1.0-win-x64.zip.sha256`
 
 包内文件（全部列入 `SHA256SUMS.txt`）：
@@ -23,8 +23,8 @@
 当前逐文件哈希：
 
 ```text
-c193a47fd86888f6f9f112977ec0ad1543b4d4f9d9307b545dc145d0511518ef  hive-desktop.exe
-68f5edc9d556f893b640a55d9c6689bc0e679168037b4f469e6e704068ffe8a1  hive-server.exe
+aa36dd560b95c9ca7fe700cfab16015bfa66eb53ffbdd5d5968797dfdb216897  hive-desktop.exe
+df0f234c0a92c02b1922b4f7f5e09130e98d9fd209978def678094251cebd823  hive-server.exe
 686107594573edb19766cb35bd89c5d147a7ef02e1e465acf9d53a415660e1d4  INSTALL.txt
 3398b7b24f2c17773abc47b0636a545b23ea2f2ba69e400197158dc7051486fe  README.txt
 47f71d14611fcb7fe1daf88d5bfa4b8c80470d17c38d2b1ef8e9974f0a116e1f  start-hive-desktop.cmd
@@ -100,20 +100,21 @@ pwsh -NoProfile -File desktop/scripts/qa-portable.ps1
 真实输出（节选）：
 
 ```text
-zip sha256: 8aa6ec56ab61effcd9146943225fa883dd4461c035239365511dc20dfdd811ee
-zip size:   7008715 bytes
+zip sha256: f17033f074254abb868db1008ec44587e2a4454457bf260525fce9b2f2c1d959
+zip size:   7008086 bytes
 ==> launch through the packaged launcher
 PASS window title: Hive Desktop
-PASS sidecar pid: 21828
-PASS loopback port: 23198
+PASS sidecar pid: 28984
+PASS loopback port: 59808
 PASS /api/health/live -> 200 {"ok":true,"status":"live"}
 PASS /api/health without token -> 401
 PASS /api/health with bogus token -> 401
 PASS package folder has no database/token/log/user data
-PASS default data dir: C:\Users\24096\AppData\Local\HiveDesktop\data (hive.db 4096 bytes)
+PASS default data dir: %TEMP%\hive-desktop-qa-data-*\LocalAppData\HiveDesktop\data (hive.db 4096 bytes)
 PASS desktop exited after window close
 PASS sidecar exited with the desktop
 PASS no portable processes left behind
+PASS user default data directory untouched: C:\Users\24096\AppData\Local\HiveDesktop\data
 PORTABLE QA PASS
 ```
 
@@ -139,10 +140,11 @@ QA 脚本要求进程环境中没有 `HIVE_SERVER_EXE`/`HIVE_DATA_DIR`，因此�
 ## 6. 边界与遗留
 
 - **无安装器、无签名**：本机 `cl.exe`/`link.exe`/`makensis.exe`/`candle.exe`/`light.exe`/`signtool.exe` 均缺失，MSVC/Build Tools、NSIS/WiX、签名证书未安装；不要安装这些工具，也不要声称“可安装”。`bundle.active=false` 保持不变，安装器与签名标记 `blocked-on-user`。
-- **模型执行未验证**：默认无 `HIVE_BASE_URL`/`HIVE_API_KEY` 时 `/api/models` 为空，Settings 显示空态；本次未跑真实模型或 mock 模型执行，只验证了桌面壳、sidecar、HTTP 健康与 UI 错误/空态。
-- **409 展示**：错误文本只显示 `mission_not_accepting_messages`，没有同时显示 HTTP 状态码 `409`；composer 说明文案包含 409。记为 P3 展示优化，不影响功能。
+- **模型执行已验证（后端）**：H14 用真实 Magpie + `auto/deepseek-v4.1-flash` 跑通 Mission `m_e61a4eca-3cc7-4a8e-9910-2aa2c6cc629d` 至 `done`；详见 `REAL_MODEL.md`。桌面 Settings 的 UI 走查仍使用本地模型 stub，真实厂商模型 + UI 全链路未单独走查。
+- **409 展示已收口**：H15 后错误文本显示 `HTTP 409 · mission_not_accepting_messages`；普通错误继续显示 code/message，不泄露密钥。
 - **UI 覆盖**：四页、空态、409、Tab 焦点各一轮；未做完整 WCAG/全键盘路径/高 DPI 多屏遍历。
 - **环境残留**：测试早期失败实例留下过 `WebView2Loader.dll` 系统错误弹窗；它属于旧实例的 csrss 硬错误窗口，不是当前包的缺陷。干净解压后的新实例与自动 QA 均正常。
+- **QA 数据隔离**：H15 后 QA 使用临时 `LOCALAPPDATA`，结束后清理并断言用户默认数据目录未变；F09 时期在默认目录留下的旧 QA Mission 仍可能存在，用户可自行清理。
 
 ## 7. 复现清单
 
