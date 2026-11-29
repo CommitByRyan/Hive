@@ -3,13 +3,13 @@
 > 唯一操作看板。所有对话先读本文件及自己的 runbook。
 > 只有 H00 总控可以修改本文件；其他阶段通过 handoff 汇报，不直接改白板。
 > 约定：完成的对话**不归档**，保留在侧栏供回看；归档记录当前为空。
-> 最近更新：2026-11-28（Desktop F01–F07 与 B04H 已合并，进入 F08 集成）
+> 最近更新：2026-11-29（Desktop F01–F08 与 B04H 已合并，进入 F09 打包/QA）
 
 ## 当前门
 
 **Hive Desktop 集成门**
 
-目标：把已合并的 F01 Tauri 壳、F02 设计系统、F03 数据层、F04 Thread、F05 Plan、F06 Review、F07 Settings 接成可运行桌面；真实 sidecar、token/ready 握手、MissionSession 与四个视图的 controller 必须闭环。当前 main `929d262`，Rust `scripts/verify.ps1` → `All checks passed`，467 passed / 1 ignored；F08 集成待派发，F09 打包/QA 待 F08 后放行。
+目标：把已合并的 F01 Tauri 壳、F02 设计系统、F03 数据层、F04 Thread、F05 Plan、F06 Review、F07 Settings 接成可运行桌面；真实 sidecar、token/ready 握手、MissionSession 与四个视图的 controller 必须闭环。F08 已合入 main `a641317`+`a73ab91`，独立验收确认四页常驻、路由切换保留局部状态、token 不落存储、关窗无残留。当前 main `a73ab91`，Rust `scripts/verify.ps1` 上次为 `All checks passed`，467 passed / 1 ignored；F09 打包/QA active，A01 待 F09 后放行。
 
 状态：`active`
 
@@ -31,11 +31,11 @@ W1 已完成并合并：B02 实时流/控制面（worktree `58ab347` → main `8
 
 W2 完成：B03、B05D、B06、B05 均已合并。B05 以 worktree `40acc8d..c40fe5e` 交付，独立审计 `01a2134e-b003-7a62-83a8-6203c2bd8202` verdict `pass`（P0/P1=0），7 个提交已 cherry-pick 为 main `6b3e28c..1fe4995`；主仓 `scripts/verify.ps1` → `All checks passed`，433 passed / 1 ignored。B05 已补 `hive-planner`、server 执行循环、`delta_tx` 生产者、pause/cancel/retry、恢复、并发/预算与追加消息新 Run；生产路径经 `AppState::model_gateway`。遗留：P2 retry 在 mission 仍有活跃循环时的边界未闭环，P3 两处死代码与自动启动失败仅日志。F03/F04 已解除 B05 依赖。
 
-Desktop 前端 W2–W5 收口：F01 Tauri 壳 main `00a34e7`（GNU release 构建并拉起窗口）；F02 设计系统 `cd8b902`；F03 数据层 `c95d884`（真实 HTTP/SSE 联调、30 passed/1 skipped）；F04 Thread `165d62e`；F05 Plan `cf7dbd9..04e3ca2`；F06 Review `0ab3e9c`；F07 Settings `c1edff1`。四个视图均只改各自 `desktop/src/views/*`，`npm run build` 全部真实通过，但都尚未挂载 `main.tsx`，也尚未接真实 controller。B04H 已合入 `3bbb754..b93b5f3`，独立复审 verdict `pass`（P0/P1/P2=0，P3=1），主仓 Rust 467 passed / 1 ignored。下一步 F08 集成、F09 打包/QA、A01 桌面独立审计；MSVC/Build Tools 仍未安装，安装包/签名类工作 blocked-on-user，当前 GNU 壳构建可用。
+Desktop 前端 W2–W6 收口：F01 Tauri 壳 main `00a34e7`（GNU release 构建并拉起窗口）；F02 设计系统 `cd8b902`；F03 数据层 `c95d884`（真实 HTTP/SSE 联调、30 passed/1 skipped）；F04 Thread `165d62e`；F05 Plan `cf7dbd9..04e3ca2`；F06 Review `0ab3e9c`；F07 Settings `c1edff1`。F08 Desktop 集成已合入 main `a641317`+`a73ab91`：12 个 desktop 文件、2030 insertions；真实 sidecar/随机 token/四页接线；独立验收确认 4 个路由槽常驻、Settings 选择跨路由保留、token 不落 URL/localStorage/sessionStorage、关窗后 desktop 与 `hive-server` 均无残留；`npm run build` exit 0。B04H 已合入 `3bbb754..b93b5f3`，独立复审 verdict `pass`（P0/P1/P2=0，P3=1），主仓 Rust 467 passed / 1 ignored。F09 打包/QA active（portable zip；安装器/签名 blocked-on-user），A01 桌面独立审计待 F09 后放行；MSVC/Build Tools 仍未安装，当前 GNU 壳构建可用。
 
 W3 / D03 完成：B04 Review 后端以 worktree `427013f..1c6c2fa` 交付 6 个提交，独立只读审计（`auto/kimi-k3.1-pro` high，两轮）最终 verdict `pass`，P0/P1=0；已 cherry-pick 为 main `fff2966..8fc3be6`。主仓 `scripts/verify.ps1` → `All checks passed`，454 passed / 1 ignored（按全部 `test result` 行累计；审计报告记 451）。已落地 worktree 列表/status/diff、merge preview→pending approval、approval diff，以及 approve 后真实 merge 闭环：全临界区互斥、node attempt/lease 复查、`consume_approval` 防重放、base/branch 漂移拒绝、conflict/error 如实返回并写 `node.tool_call`/`node.tool_result`。遗留 P2：merge 工具事件仍走 `append_event`，未写 `tool_calls`/`tool_audit`；`fs.write` approval diff 仍按项目根而非生产 sandbox；Git/diff 同步执行未接 `spawn_blocking`。P3：并发、租约漂移、消费后响应尚无直接回归测试。
 
-对话（不归档）：F00 `01a210fe-7f5d-7a93-9a35-687ac9ac584d`；B01 `01a210fe-b417-78f3-89c8-3bcdf43e4509`；B02 `01a21121-8c26-7991-9e9e-f2248fad439e`；B03 `01a211cd-9df8-7dc3-84ff-e482c6651c6a`；B05D `01a211e1-0d30-7f71-ba2e-3d525c1b2ae0`；B06 `01a21292-01dc-7a10-9460-545f221ad338`；B05 `01a212ba-6539-7ec2-89b8-fb6d1f1e9f3b`；B05 审计 `01a2134e-b003-7a62-83a8-6203c2bd8202`；B04 `01a21358-91c1-73e3-bfd3-6ad8218ad7a2`；总编排副对话 `01a210fa-769d-7e70-b233-01f7a7e21336`。
+对话（不归档）：F00 `01a210fe-7f5d-7a93-9a35-687ac9ac584d`；B01 `01a210fe-b417-78f3-89c8-3bcdf43e4509`；B02 `01a21121-8c26-7991-9e9e-f2248fad439e`；B03 `01a211cd-9df8-7dc3-84ff-e482c6651c6a`；B05D `01a211e1-0d30-7f71-ba2e-3d525c1b2ae0`；B06 `01a21292-01dc-7a10-9460-545f221ad338`；B05 `01a212ba-6539-7ec2-89b8-fb6d1f1e9f3b`；B05 审计 `01a2134e-b003-7a62-83a8-6203c2bd8202`；B04 `01a21358-91c1-73e3-bfd3-6ad8218ad7a2`；F08 `01a22142-42b2-7b10-9939-421979f5c915`；F09 `01a226a8-582c-7913-b392-c5327b35cd43`；总编排副对话 `01a210fa-769d-7e70-b233-01f7a7e21336`。
 
 ## 阶段状态
 
@@ -77,8 +77,8 @@ W3 / D03 完成：B04 Review 后端以 worktree `427013f..1c6c2fa` 交付 6 个�
 | D04 | Desktop Review 审计闭环 | done, merged `3bbb754..b93b5f3`, verified 467/1；B04H | D03 |
 | D05 | Desktop F01/F02/F03 壳/设计/数据 | done, merged `00a34e7`/`cd8b902`/`c95d884` | 0.1.2 |
 | D06 | Desktop F04/F05/F06/F07 四视图 | done, merged `165d62e`/`cf7dbd9..04e3ca2`/`0ab3e9c`/`c1edff1` | D05 |
-| D07 | Desktop F08 主入口与 sidecar 集成 | planned / next | D06 |
-| D08 | Desktop F09 打包、安装与 QA | planned, blocked-on-user for MSVC/signing | D07 |
+| D07 | Desktop F08 主入口与 sidecar 集成 | done, merged `a641317`+`a73ab91`; independent pass | D06 |
+| D08 | Desktop F09 打包、安装与 QA | active（portable zip）；安装器/签名 blocked-on-user | D07 |
 
 ## 活跃工作
 

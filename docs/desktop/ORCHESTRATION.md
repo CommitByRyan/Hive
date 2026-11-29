@@ -126,10 +126,16 @@
 - 验收：模型目录展示 + 路由/强度选择落库。
 - 模型：`auto/glm-5.3` max。
 
-### F08 打包/QA（W6）
+### F08 Desktop 集成（W6，done）
 
-- 输出：`desktop/` 构建、签名占位、安装演练。
-- 验收：桌面包可安装启动；后端 sidecar 随桌面包分发。
+- 输出：`desktop/src/main.tsx`、`desktop/src/app/**`、`styles.css`、`desktop/src-tauri/**`；真实 sidecar 进程树、随机 token、Mission 列表/新建、Thread/Plan/Review/Settings 四页接线。
+- 验收：真实 release exe 拉起 sidecar，token 只留内存，四页常驻且路由切换保留局部状态，错误可操作，关窗无残留。已由独立验收确认。
+- 模型：`auto/deepseek-v4-pro` xhigh。
+
+### F09 桌面打包与 QA（W6，active）
+
+- 输出：`desktop/scripts/**`、`desktop/package/**`、`docs/desktop/PACKAGING.md`；portable zip（含 `hive-desktop.exe` + 同目录 `hive-server.exe` + launcher + `SHA256SUMS.txt`）。
+- 验收：干净解压即用；不设 `HIVE_SERVER_EXE`/`HIVE_DATA_DIR` 也能拉起 sidecar；四页/键盘/空态/错误态 QA；包内无 token/数据/日志。安装器/签名 blocked-on-user（MSVC/NSIS/WiX/证书缺失），不得声称“可安装”。
 - 模型：`auto/deepseek-v4.1-flash` high。
 
 ### A01 独立审计（W7）
