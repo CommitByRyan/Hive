@@ -28,7 +28,6 @@ export interface SettingsSaveRequest {
   defaultEffort: string | null;
   dataDirectory: string;
   port: string;
-  token: string | null;
 }
 
 export interface SettingsActions {

@@ -40,6 +40,16 @@ export function isAbortError(error: unknown): boolean {
   );
 }
 
+export function describeActionError(error: unknown): string {
+  if (error instanceof ApiError && error.status > 0) {
+    return `HTTP ${error.status} · ${error.code}`;
+  }
+  if (error instanceof ApiError) {
+    return error.code;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
 export function parseErrorPayload(
   status: number,
   text: string,

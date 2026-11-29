@@ -38,23 +38,23 @@ export function App() {
         </Panel>
       ) : null}
 
-      <RouteSlot active={route === "thread"}>
+      <RouteSlot active={route === "thread"} data-hive-route="thread">
         <ThreadPage
           snapshot={desktop.snapshot}
           loadingOlder={desktop.loadingOlder}
           actions={desktop.threadActions}
           actionError={desktop.threadActionError}
-          onPostMessage={(content) => void desktop.postMessage(content)}
+          onPostMessage={desktop.onPostMessage}
           posting={desktop.postingMessage}
         />
       </RouteSlot>
-      <RouteSlot active={route === "plan"}>
+      <RouteSlot active={route === "plan"} data-hive-route="plan">
         <PlanPage snapshot={desktop.snapshot} control={desktop.planControl} />
       </RouteSlot>
-      <RouteSlot active={route === "review"}>
+      <RouteSlot active={route === "review"} data-hive-route="review">
         <ReviewPage client={desktop.client} />
       </RouteSlot>
-      <RouteSlot active={route === "settings"}>
+      <RouteSlot active={route === "settings"} data-hive-route="settings">
         <SettingsPage
           client={desktop.client}
           models={desktop.models}
@@ -70,9 +70,13 @@ export function App() {
   );
 }
 
-function RouteSlot({ active, children }: { active: boolean; children: React.ReactNode }) {
+function RouteSlot({
+  active,
+  children,
+  ...props
+}: React.ComponentPropsWithoutRef<"div"> & { active: boolean }) {
   return (
-    <div className="hive-route-slot" hidden={!active}>
+    <div {...props} className="hive-route-slot" hidden={!active}>
       {children}
     </div>
   );

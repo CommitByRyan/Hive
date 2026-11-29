@@ -37,6 +37,20 @@ export function sidecarStart(): Promise<SidecarState> {
   return invoke<SidecarState>("sidecar_start", {});
 }
 
+export function createSidecarStartCoordinator(): (
+  start: () => Promise<SidecarState>,
+) => Promise<SidecarState> {
+  let inFlight: Promise<SidecarState> | null = null;
+  return (start) => {
+    if (!inFlight) {
+      inFlight = start().finally(() => {
+        inFlight = null;
+      });
+    }
+    return inFlight;
+  };
+}
+
 export function sidecarStop(): Promise<SidecarState> {
   return invoke<SidecarState>("sidecar_stop");
 }

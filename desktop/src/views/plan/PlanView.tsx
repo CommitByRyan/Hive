@@ -429,12 +429,7 @@ export function PlanView({
       void Promise.resolve()
         .then(task)
         .catch((actionError: unknown) => {
-          const described = describeError(actionError);
-          setLocalError({
-            code: described.code,
-            message: described.message,
-            status: described.status,
-          });
+          setLocalError(describeError(actionError));
         })
         .finally(() => {
           setLocalPendingAction(null);

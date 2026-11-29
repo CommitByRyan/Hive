@@ -24,7 +24,7 @@ import type {
 } from "../views/settings/types";
 import { ThreadView, type ThreadActions } from "../views/thread/ThreadView";
 
-export function ThreadPage({
+export const ThreadPage = React.memo(function ThreadPage({
   snapshot,
   loadingOlder,
   actions,
@@ -64,9 +64,9 @@ export function ThreadPage({
       )}
     </div>
   );
-}
+});
 
-function MessageComposer({
+const MessageComposer = React.memo(function MessageComposer({
   onSubmit,
   pending,
   error,
@@ -111,7 +111,7 @@ function MessageComposer({
       ) : null}
     </Panel>
   );
-}
+});
 
 function planStepsFromEvents(events: EventEnvelope[]): PlanStepMeta[] {
   const latest = events
@@ -144,7 +144,7 @@ function planStepsFromEvents(events: EventEnvelope[]): PlanStepMeta[] {
   return steps;
 }
 
-export function PlanPage({
+export const PlanPage = React.memo(function PlanPage({
   snapshot,
   control,
 }: {
@@ -172,7 +172,7 @@ export function PlanPage({
       onControl={control}
     />
   );
-}
+});
 
 export function ReviewPage({ client }: { client: HiveApiClient | null }) {
   const [status, setStatus] = React.useState<ReviewStatus>("idle");

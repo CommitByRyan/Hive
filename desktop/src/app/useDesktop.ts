@@ -3,7 +3,7 @@ import {
   HiveApiClient,
   InMemoryStore,
   MissionSession,
-  describeError,
+  describeActionError,
   type ApprovalSummary,
   type ModelCapability,
   type StoreError,
@@ -20,6 +20,7 @@ import {
   describeInvokeError,
   sidecarSession,
   sidecarStart,
+  createSidecarStartCoordinator,
   sidecarStatus,
   type SidecarState,
 } from "./sidecar";
@@ -32,6 +33,7 @@ export interface LocalSettings {
 export type BootState = "idle" | "starting" | "ready" | "error";
 
 const LOCAL_SETTINGS_KEY = "hive.desktop.settings.v1";
+const startSidecar = createSidecarStartCoordinator();
 
 function readLocalSettings(): LocalSettings {
   try {
@@ -92,7 +94,7 @@ export function useDesktop() {
     try {
       let state = await sidecarStatus();
       if (state.status !== "running") {
-        state = await sidecarStart();
+        state = await startSidecar(() => sidecarStart());
       }
       if (state.status !== "running") {
         throw new Error(state.last_error ?? "sidecar 未能进入 running 状态");
@@ -137,7 +139,7 @@ export function useDesktop() {
         store.setMissions(result.missions);
         setMissionsError(null);
       } catch (error) {
-        setMissionsError(describeError(error).message);
+        setMissionsError(describeActionError(error));
       }
     },
     [store],
@@ -162,7 +164,7 @@ export function useDesktop() {
         if (cancelled) {
           return;
         }
-        setModelsError(describeError(error).message);
+        setModelsError(describeActionError(error));
         setModelsStatus("error");
       }
     })();
@@ -201,7 +203,7 @@ export function useDesktop() {
         await refreshMissions(api);
         await selectMission(response.mission.id);
       } catch (error) {
-        setMissionsError(describeError(error).message);
+        setMissionsError(describeActionError(error));
       } finally {
         setCreatingMission(false);
       }
@@ -223,12 +225,19 @@ export function useDesktop() {
         await sessionRef.current?.refresh();
         await refreshMissions(api);
       } catch (error) {
-        setThreadActionError(describeError(error).message);
+        setThreadActionError(describeActionError(error));
       } finally {
         setPostingMessage(false);
       }
     },
     [store, refreshMissions],
+  );
+
+  const onPostMessage = useCallback(
+    (content: string) => {
+      void postMessage(content);
+    },
+    [postMessage],
   );
 
   const decideApproval = useCallback(
@@ -248,7 +257,7 @@ export function useDesktop() {
     (approval: ApprovalSummary) => {
       setThreadActionError(null);
       void decideApproval(approval.id, "approve").catch((error: unknown) => {
-        setThreadActionError(describeError(error).message);
+        setThreadActionError(describeActionError(error));
       });
     },
     [decideApproval],
@@ -258,7 +267,7 @@ export function useDesktop() {
     (approval: ApprovalSummary) => {
       setThreadActionError(null);
       void decideApproval(approval.id, "reject").catch((error: unknown) => {
-        setThreadActionError(describeError(error).message);
+        setThreadActionError(describeActionError(error));
       });
     },
     [decideApproval],
@@ -271,13 +280,13 @@ export function useDesktop() {
         void sessionRef.current
           ?.loadMoreTranscript()
           .catch((error: unknown) => {
-            setThreadActionError(describeError(error).message);
+            setThreadActionError(describeActionError(error));
           })
           .finally(() => setLoadingOlder(false));
       },
       refresh: () => {
         void sessionRef.current?.refresh().catch((error: unknown) => {
-          setThreadActionError(describeError(error).message);
+          setThreadActionError(describeActionError(error));
         });
         void refreshMissions();
       },
@@ -407,6 +416,7 @@ export function useDesktop() {
     selectMission,
     createMission,
     postMessage,
+    onPostMessage,
     threadActions,
     threadActionError,
     loadingOlder,

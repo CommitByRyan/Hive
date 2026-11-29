@@ -45,6 +45,32 @@ $serverExe = Join-Path $appDir 'hive-server.exe'
 $launcher = Join-Path $appDir 'start-hive-desktop.cmd'
 $beforeIds = @(Get-Process -Name hive-desktop, hive-server -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
 
+function Get-PathSnapshot {
+    param([Parameter(Mandatory = $true)][string] $Path)
+
+    if (-not (Test-Path -LiteralPath $Path)) { return '<absent>' }
+    $root = [IO.Path]::GetFullPath($Path)
+    $entries = @(Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction Stop | ForEach-Object {
+        $relative = $_.FullName.Substring($root.Length).TrimStart('\', '/')
+        if ($_.PSIsContainer) {
+            "D|$relative"
+        }
+        else {
+            "F|$relative|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)"
+        }
+    } | Sort-Object)
+    '<present>|' + ($entries -join ';')
+}
+
+$userLocalAppData = $env:LOCALAPPDATA
+$userDefaultDataDir = Join-Path $userLocalAppData 'HiveDesktop\data'
+$userDefaultSnapshot = Get-PathSnapshot -Path $userDefaultDataDir
+$qaDataRoot = Join-Path ([IO.Path]::GetTempPath()) ("hive-desktop-qa-data-" + [guid]::NewGuid().ToString('N'))
+$qaLocalAppData = Join-Path $qaDataRoot 'LocalAppData'
+$qaDefaultDataDir = Join-Path $qaLocalAppData 'HiveDesktop\data'
+New-Item -ItemType Directory -Force -Path $qaLocalAppData | Out-Null
+$qaLocalAppData = [IO.Path]::GetFullPath($qaLocalAppData)
+
 $trackedLauncher = $null
 $trackedDesktop = $null
 $trackedServer = $null
@@ -187,7 +213,7 @@ function Stop-TrackedProcess {
 
 try {
     Write-Host '==> launch through the packaged launcher' -ForegroundColor Cyan
-    $launch = Start-Process -FilePath $env:ComSpec -ArgumentList @('/c', "`"$launcher`"") -PassThru -WindowStyle Hidden
+    $launch = Start-Process -FilePath $env:ComSpec -ArgumentList @('/c', "`"$launcher`"") -PassThru -WindowStyle Hidden -Environment @{ LOCALAPPDATA = $qaLocalAppData }
     $trackedLauncher = Get-ProcessIdentity -Process $launch
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
@@ -284,7 +310,7 @@ try {
     }
     Write-Host 'PASS package folder has no database/token/log/user data' -ForegroundColor Green
 
-    $dataDir = Join-Path $env:LOCALAPPDATA 'HiveDesktop\data'
+    $dataDir = $qaDefaultDataDir
     $dbPath = Join-Path $dataDir 'hive.db'
     if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf)) {
         throw "default data directory did not receive hive.db: $dbPath"
@@ -324,6 +350,11 @@ try {
         throw "portable processes still running: $($leftovers.Id -join ', ')"
     }
     Write-Host 'PASS no portable processes left behind' -ForegroundColor Green
+    $currentUserDefaultSnapshot = Get-PathSnapshot -Path $userDefaultDataDir
+    if ($currentUserDefaultSnapshot -ne $userDefaultSnapshot) {
+        throw "user default data directory was unexpectedly written: $userDefaultDataDir"
+    }
+    Write-Host "PASS user default data directory untouched: $userDefaultDataDir" -ForegroundColor Green
     $success = $true
 }
 catch {
@@ -349,6 +380,15 @@ finally {
         }
         catch {
             $cleanupErrors.Add("failed to remove temp root $tempRoot`: $($_.Exception.Message)")
+        }
+    }
+
+    if (Test-Path -LiteralPath $qaDataRoot) {
+        try {
+            Remove-Item -LiteralPath $qaDataRoot -Recurse -Force -ErrorAction Stop
+        }
+        catch {
+            $cleanupErrors.Add("failed to remove QA data root $qaDataRoot`: $($_.Exception.Message)")
         }
     }
 }

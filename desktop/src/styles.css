@@ -111,12 +111,12 @@ body {
 }
 
 .hive-mission-item:hover {
-  background: #1a2337;
+  background: var(--hive-color-ghost-hover);
   color: var(--hive-color-text);
 }
 
 .hive-mission-item[aria-current="true"] {
-  background: #1a2a43;
+  background: var(--hive-color-surface-hover);
   border-color: var(--hive-color-border-strong);
   color: var(--hive-color-text);
 }
@@ -143,7 +143,7 @@ body {
   padding: 6px 8px;
   border-radius: var(--hive-radius-md);
   border: 1px solid var(--hive-color-border);
-  background: #0f1524;
+  background: var(--hive-color-surface-input);
   color: var(--hive-color-text);
   font: inherit;
   resize: vertical;

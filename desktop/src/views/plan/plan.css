@@ -34,9 +34,9 @@
   border: 1px solid var(--hive-color-border);
   border-radius: var(--hive-radius-md);
   background:
-    linear-gradient(rgba(72, 184, 242, 0.03) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(72, 184, 242, 0.03) 1px, transparent 1px),
-    #0d1322;
+    linear-gradient(var(--hive-shadow-thread) 1px, transparent 1px),
+    linear-gradient(90deg, var(--hive-shadow-thread) 1px, transparent 1px),
+    var(--hive-color-surface-code);
   background-size: 24px 24px;
 }
 
@@ -67,7 +67,7 @@
   padding: var(--hive-space-3);
   border: 1px solid var(--hive-color-border-strong);
   border-radius: var(--hive-radius-md);
-  background: #151c2e;
+  background: var(--hive-color-surface-muted);
   color: var(--hive-color-text);
   font: inherit;
   text-align: left;
@@ -77,13 +77,13 @@
 .hive-plan-node:hover:not(:disabled),
 .hive-plan-node:focus-visible {
   border-color: var(--hive-color-plan);
-  background: #1a2337;
+  background: var(--hive-color-ghost-hover);
   outline: none;
 }
 
 .hive-plan-node[aria-pressed="true"] {
   border-color: var(--hive-color-plan);
-  box-shadow: 0 0 0 2px rgba(164, 120, 248, 0.24);
+  box-shadow: 0 0 0 2px var(--hive-shadow-plan);
 }
 
 .hive-plan-node-title {
@@ -127,7 +127,7 @@
   gap: var(--hive-space-1);
   margin: 0;
   padding: var(--hive-space-2) var(--hive-space-3);
-  border: 1px solid #75602b;
+  border: 1px solid var(--hive-color-status-warning-border);
   border-radius: var(--hive-radius-md);
   color: var(--hive-color-amber);
   font-size: var(--hive-font-size-xs);
@@ -164,9 +164,9 @@
   display: grid;
   gap: var(--hive-space-2);
   padding: var(--hive-space-3);
-  border: 1px solid #75602b;
+  border: 1px solid var(--hive-color-status-warning-border);
   border-radius: var(--hive-radius-md);
-  background: #181f31;
+  background: var(--hive-color-surface-raised);
 }
 
 .hive-plan-approval > div:first-child {
@@ -204,9 +204,9 @@
   display: grid;
   gap: var(--hive-space-1);
   padding: var(--hive-space-3);
-  border: 1px solid #753b40;
+  border: 1px solid var(--hive-color-status-danger-border);
   border-radius: var(--hive-radius-md);
-  background: #241519;
+  background: var(--hive-color-danger-background);
   color: var(--hive-color-danger);
   font-size: var(--hive-font-size-sm);
 }

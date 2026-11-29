@@ -26,7 +26,7 @@
   padding: 10px;
   border: 1px solid var(--hive-color-border);
   border-radius: 6px;
-  background: #151c2e;
+  background: var(--hive-color-surface-muted);
   color: inherit;
   font: inherit;
   text-align: left;
@@ -35,12 +35,12 @@
 
 .hive-review-worktree:hover {
   border-color: var(--hive-color-border-strong);
-  background: #1a2337;
+  background: var(--hive-color-ghost-hover);
 }
 
 .hive-review-worktree[aria-pressed="true"] {
   border-color: var(--hive-color-review);
-  box-shadow: 0 0 0 2px rgba(231, 114, 158, 0.24);
+  box-shadow: 0 0 0 2px var(--hive-shadow-review);
 }
 
 .hive-review-worktree-title {
@@ -91,7 +91,7 @@
   padding: 10px;
   border-left: 3px solid var(--hive-color-danger);
   border-radius: 4px;
-  background: rgba(244, 113, 111, 0.1);
+  background: var(--hive-shadow-overlay-danger);
   color: var(--hive-color-danger);
   font-size: 12px;
 }
@@ -100,7 +100,7 @@
   padding: 8px 10px;
   border-left: 3px solid var(--hive-color-amber);
   border-radius: 4px;
-  background: rgba(249, 198, 107, 0.08);
+  background: var(--hive-shadow-overlay-warning);
   color: var(--hive-color-amber);
   font-size: 12px;
 }
@@ -121,9 +121,9 @@
   margin: 0;
   border: 1px solid var(--hive-color-border);
   border-radius: 6px;
-  background: #0c1220;
+  background: var(--hive-color-surface-code);
   padding: 10px;
-  color: #dce4f3;
+  color: var(--hive-color-text-code);
   font-family: Consolas, "Cascadia Mono", monospace;
   font-size: 12px;
   line-height: 1.55;

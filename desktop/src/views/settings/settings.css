@@ -64,7 +64,7 @@
   padding: var(--hive-space-3);
   border: 1px solid var(--hive-color-border);
   border-radius: var(--hive-radius-md);
-  background: rgba(255, 255, 255, 0.015);
+  background: var(--hive-shadow-soft);
 }
 
 .hive-settings-model.selected {
@@ -135,6 +135,12 @@
   font-size: var(--hive-font-size-sm);
 }
 
+.hive-settings-token-note {
+  margin: 0;
+  color: var(--hive-color-text-muted);
+  font-size: var(--hive-font-size-sm);
+}
+
 .hive-settings-saved {
   color: var(--hive-color-success);
 }
@@ -143,6 +149,6 @@
   padding: var(--hive-space-3);
   border: 1px solid var(--hive-color-danger);
   border-radius: var(--hive-radius-md);
-  background: rgba(248, 113, 113, 0.08);
+  background: var(--hive-shadow-danger);
   color: var(--hive-color-danger);
 }

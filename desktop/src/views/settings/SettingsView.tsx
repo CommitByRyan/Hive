@@ -1,5 +1,6 @@
 import React from "react";
-import { describeError, type ModelCapability } from "../../data";
+import { type ModelCapability } from "../../data";
+import { describeActionError } from "../../data/errors";
 import { Badge, Button, EmptyState, Panel, Toolbar } from "../../design";
 import {
   findModel,
@@ -120,7 +121,6 @@ export function SettingsView({
   const [defaultEffort, setDefaultEffort] = React.useState(
     snapshot?.values.defaultEffort ?? "",
   );
-  const [token, setToken] = React.useState("");
   const [dataDirectory, setDataDirectory] = React.useState(
     snapshot?.values.dataDirectory ?? "",
   );
@@ -141,7 +141,6 @@ export function SettingsView({
       setDefaultEffort(snapshot.values.defaultEffort);
       setDataDirectory(snapshot.values.dataDirectory);
       setPort(snapshot.values.port);
-      setToken("");
     }
   }, [snapshot]);
 
@@ -161,8 +160,6 @@ export function SettingsView({
   const groups = React.useMemo(() => groupModels(models), [models]);
   const busy = saving || resetting || status === "loading";
   const formValid = !baseUrlError && !modelMissing && effortValid;
-  const hasTokenInput = token.trim().length > 0;
-  const hasToken = hasTokenInput || (!hasTokenInput && tokenConfigured);
 
   const runAction = async (task: () => void | Promise<void>) => {
     setSaveError(null);
@@ -170,8 +167,7 @@ export function SettingsView({
     try {
       await task();
     } catch (error) {
-      const described = describeError(error);
-      setSaveError(redactSecrets(described.message));
+      setSaveError(redactSecrets(describeActionError(error)));
     }
   };
 
@@ -186,11 +182,10 @@ export function SettingsView({
       defaultEffort: effortOptions.length ? (defaultEffort || effortOptions[0]) : null,
       dataDirectory,
       port,
-      token: hasTokenInput ? token : null,
     };
     void runAction(async () => {
       await actions?.save?.(request);
-      setSavedMessage("设置已保存；token 未写入浏览器存储。");
+      setSavedMessage("设置已保存。");
     });
   };
 
@@ -303,7 +298,7 @@ export function SettingsView({
             <Button
               variant="primary"
               onClick={save}
-              disabled={!actions?.save || !formValid || (!hasToken && !tokenConfigured)}
+              disabled={!actions?.save || !formValid}
               loading={saving}
             >
               保存
@@ -332,18 +327,9 @@ export function SettingsView({
         </div>
 
         <div className="hive-settings-field">
-          <label htmlFor="hive-settings-token">API Token</label>
-          <input
-            id="hive-settings-token"
-            type="password"
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
-            disabled={busy}
-            placeholder={tokenConfigured ? "已配置；留空表示不修改" : "未配置"}
-            autoComplete="off"
-          />
-          <p className="hive-settings-hint">
-            仅在保存时回传给宿主进程；不回显、不写入 localStorage/sessionStorage、URL 或日志。
+          <label>API Token</label>
+          <p className="hive-settings-token-note">
+            token 由桌面宿主 / sidecar 注入，仅保存在进程内存；不在本页保存或修改。
           </p>
         </div>
 
