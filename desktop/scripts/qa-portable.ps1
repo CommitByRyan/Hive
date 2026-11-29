@@ -2,7 +2,8 @@
 param(
     [string] $ZipPath,
     [int] $TimeoutSeconds = 45,
-    [switch] $KeepExtract
+    [switch] $KeepExtract,
+    [switch] $FailAfterLaunch
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,6 +45,13 @@ $serverExe = Join-Path $appDir 'hive-server.exe'
 $launcher = Join-Path $appDir 'start-hive-desktop.cmd'
 $beforeIds = @(Get-Process -Name hive-desktop, hive-server -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
 
+$trackedLauncher = $null
+$trackedDesktop = $null
+$trackedServer = $null
+$failure = $null
+$success = $false
+$cleanupErrors = [System.Collections.Generic.List[string]]::new()
+
 function Get-PortableProcess {
     param(
         [Parameter(Mandatory = $true)][string] $Name,
@@ -58,9 +66,129 @@ function Get-PortableProcess {
     })
 }
 
+function Get-ProcessIdentity {
+    param([Parameter(Mandatory = $true)][System.Diagnostics.Process] $Process)
+
+    try {
+        if ($Process.HasExited) {
+            return $null
+        }
+        [pscustomobject]@{
+            Id = $Process.Id
+            Path = $Process.Path
+            StartTime = $Process.StartTime
+        }
+    }
+    catch {
+        $null
+    }
+}
+
+function Get-TrackedLiveProcess {
+    param(
+        [Parameter(Mandatory = $true)][pscustomobject] $Identity,
+        [Parameter(Mandatory = $true)][string] $ExpectedPath
+    )
+
+    $current = Get-Process -Id $Identity.Id -ErrorAction SilentlyContinue
+    if (-not $current) {
+        return $null
+    }
+    try {
+        if ($current.HasExited) {
+            return $null
+        }
+        $path = $current.Path
+        if (-not $path -or -not $path.Equals($ExpectedPath, [StringComparison]::OrdinalIgnoreCase)) {
+            return $null
+        }
+        $delta = [math]::Abs(($current.StartTime - $Identity.StartTime).TotalSeconds)
+        if ($delta -gt 2) {
+            return $null
+        }
+        return $current
+    }
+    catch {
+        throw "cannot verify identity of pid $($Identity.Id): $($_.Exception.Message)"
+    }
+}
+
+function Stop-TrackedProcess {
+    param(
+        [pscustomobject] $Identity,
+        [Parameter(Mandatory = $true)][string] $Label,
+        [Parameter(Mandatory = $true)][string] $ExpectedPath,
+        [switch] $CloseWindow,
+        [int] $WaitSeconds = 10
+    )
+
+    $problems = @()
+    if (-not $Identity) {
+        return $problems
+    }
+
+    try {
+        $live = Get-TrackedLiveProcess -Identity $Identity -ExpectedPath $ExpectedPath
+    }
+    catch {
+        return @($_.Exception.Message)
+    }
+    if (-not $live) {
+        return $problems
+    }
+
+    Write-Host "cleanup: tracked $Label pid=$($Identity.Id) is still running" -ForegroundColor Yellow
+    if ($CloseWindow) {
+        try {
+            $null = $live.CloseMainWindow()
+        }
+        catch {
+            $problems += "CloseMainWindow failed for $Label pid=$($Identity.Id): $($_.Exception.Message)"
+        }
+        if ($live.WaitForExit($WaitSeconds * 1000)) {
+            Write-Host "cleanup: $Label exited after window close" -ForegroundColor Yellow
+            return $problems
+        }
+    }
+
+    try {
+        $live = Get-TrackedLiveProcess -Identity $Identity -ExpectedPath $ExpectedPath
+    }
+    catch {
+        $problems += $_.Exception.Message
+        return $problems
+    }
+    if (-not $live) {
+        return $problems
+    }
+
+    $stopError = $null
+    try {
+        Stop-Process -Id $Identity.Id -Force -ErrorAction Stop
+    }
+    catch {
+        $stopError = "Stop-Process failed for $Label pid=$($Identity.Id): $($_.Exception.Message)"
+    }
+
+    for ($attempt = 0; $attempt -lt ($WaitSeconds * 4); $attempt++) {
+        if (-not (Get-Process -Id $Identity.Id -ErrorAction SilentlyContinue)) {
+            Write-Host "cleanup: $Label pid=$($Identity.Id) exited" -ForegroundColor Yellow
+            return $problems
+        }
+        Start-Sleep -Milliseconds 250
+    }
+
+    if ($stopError) {
+        $problems += $stopError
+    }
+    $problems += "$Label pid=$($Identity.Id) path=$ExpectedPath is still running after cleanup"
+    return $problems
+}
+
 try {
     Write-Host '==> launch through the packaged launcher' -ForegroundColor Cyan
     $launch = Start-Process -FilePath $env:ComSpec -ArgumentList @('/c', "`"$launcher`"") -PassThru -WindowStyle Hidden
+    $trackedLauncher = Get-ProcessIdentity -Process $launch
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     $desktopProc = $null
@@ -72,6 +200,10 @@ try {
     }
     if (-not $desktopProc) {
         throw "hive-desktop did not start from $launcher"
+    }
+    $trackedDesktop = Get-ProcessIdentity -Process $desktopProc
+    if (-not $trackedDesktop -or -not $trackedDesktop.Path) {
+        throw "could not record the identity of the launched hive-desktop pid $($desktopProc.Id)"
     }
 
     while ((Get-Date) -lt $deadline) {
@@ -96,7 +228,15 @@ try {
     if (-not $serverProc) {
         throw "hive-server sidecar did not start next to the desktop executable"
     }
+    $trackedServer = Get-ProcessIdentity -Process $serverProc
+    if (-not $trackedServer -or -not $trackedServer.Path) {
+        throw "could not record the identity of the launched hive-server pid $($serverProc.Id)"
+    }
     Write-Host "PASS sidecar pid: $($serverProc.Id)" -ForegroundColor Green
+
+    if ($FailAfterLaunch) {
+        throw 'fault injection: abort after desktop/server launch'
+    }
 
     $port = $null
     for ($attempt = 0; $attempt -lt 40 -and -not $port; $attempt++) {
@@ -184,15 +324,53 @@ try {
         throw "portable processes still running: $($leftovers.Id -join ', ')"
     }
     Write-Host 'PASS no portable processes left behind' -ForegroundColor Green
-
-    Write-Host ''
-    Write-Host 'PORTABLE QA PASS' -ForegroundColor Green
+    $success = $true
+}
+catch {
+    $failure = $_
 }
 finally {
+    foreach ($problem in (Stop-TrackedProcess -Identity $trackedDesktop -Label 'hive-desktop' -ExpectedPath $desktopExe -CloseWindow)) {
+        $cleanupErrors.Add([string]$problem)
+    }
+    foreach ($problem in (Stop-TrackedProcess -Identity $trackedServer -Label 'hive-server' -ExpectedPath $serverExe)) {
+        $cleanupErrors.Add([string]$problem)
+    }
+    foreach ($problem in (Stop-TrackedProcess -Identity $trackedLauncher -Label 'launcher-cmd' -ExpectedPath $env:ComSpec)) {
+        $cleanupErrors.Add([string]$problem)
+    }
+
     if ($KeepExtract) {
         Write-Host "extracted package kept at: $tempRoot"
     }
     elseif (Test-Path -LiteralPath $tempRoot) {
-        Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        try {
+            Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop
+        }
+        catch {
+            $cleanupErrors.Add("failed to remove temp root $tempRoot`: $($_.Exception.Message)")
+        }
     }
 }
+
+if ($failure) {
+    $message = if ($failure -is [System.Management.Automation.ErrorRecord]) {
+        $failure.Exception.Message
+    }
+    else {
+        [string]$failure
+    }
+    if ($cleanupErrors.Count -gt 0) {
+        $message = "$message | cleanup errors: $($cleanupErrors -join '; ')"
+    }
+    throw "portable QA failed: $message"
+}
+if ($cleanupErrors.Count -gt 0) {
+    throw "portable QA cleanup failed: $($cleanupErrors -join '; ')"
+}
+if (-not $success) {
+    throw 'portable QA did not run to completion'
+}
+
+Write-Host ''
+Write-Host 'PORTABLE QA PASS' -ForegroundColor Green
