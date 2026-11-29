@@ -2,21 +2,21 @@
 
 > 桌面子项目唯一看板。由 H00-D 维护；H00-D 只改本文件与 `docs/desktop/ORCHESTRATION.md`，不改根 `WHITEBOARD.md`。
 > 所有桌面实现对话开工前先读本文件、`docs/desktop/ORCHESTRATION.md` 与根 `AGENTS.md`。
-> 最近更新：2026-11-29（F01–F09 已合并；A01 独立审计 pass 并合入；W7 完成；H14/H15 硬化并行 active）
+> 最近更新：2026-11-29（F01–F09/A01 完成；H14/H15 硬化已合并；基线 `55fc42e`；仅剩安装器/签名 blocked-on-user 与 4 项残余）
 
 ## 0. 结论先行
 
 Hive Desktop = Rust 后端（复用现有 `hive-server`/执行内核）+ Tauri 2 + React 19 + TypeScript。不是 Electron，不是浏览器套壳。
 前端定位：Codex 式本地多 Agent 操作台，三模式 Thread（Mission 对话）/ Plan（DAG/Agent）/ Review（diff/worktree/审批）。
-W0（F00 契约 + B01 transcript/模型目录）、W1（B02 + F01）、W2 后端（B03/B05D/B06/B05）均已合并。B06 已交付真实 Magpie 目录、`reasoning_effort` 贯通和默认 fail-closed 校验（`c156b32`，408 passed / 1 ignored）。B05 已交付 `40acc8d..c40fe5e`（7 个提交），独立审计 verdict `pass`（P0/P1=0），已合入 main `6b3e28c..1fe4995`，主仓复验 433 passed / 1 ignored。F01 已合入 main `00a34e7`（Tauri 壳、IPC 桩、sidecar 骨架；GNU 构建通过并真实拉起窗口），F02 已合入 main `cd8b902`（设计系统 17 files；`npm run build` exit 0），F03 已合入 main `c95d884`（数据层 14 files；`vitest` 30 passed / 1 skipped，真实 server HTTP+SSE 联调通过），F04 已合入 main `165d62e`（Thread 时间线 4 files；`npm run build` exit 0），F05 已合入 main `04e3ca2`（Plan DAG 7 files；`npm run build` exit 0；429 后切 ds4.1-flash 收尾）。B04H 已合入 main `3bbb754..b93b5f3`（独立复审 pass，P0/P1/P2=0、P3=1；467 passed / 1 ignored），F06 已合入 main `0ab3e9c`（Review 6 files/864 insertions；`npm run build` exit 0），F07 已合入 main `c1edff1`（Settings 6 files/940 insertions；`npm run build` exit 0）。F08 已合入 main `a641317`+`a73ab91`（Desktop 集成 12 files/2030 insertions；真实 sidecar/token/四页接线；独立验收确认 4 个 `.hive-route-slot` 常驻、Settings 选择跨路由保留、token 不落 URL/storage、关窗无残留）。F09 已合入 main `3ac12db`+`e515cd7`（portable zip 7,008,715 B、SHA-256 `8aa6ec…`；QA 两次 PASS、清理故障注入 exit 1、干净解压四页/键盘 QA 通过；`.gitignore` 追加 `/outputs/` 为 H00 批准的入库卫生例外）。W1–W7 完成；A01 独立审计已合入 main `76593ff`（worktree `7565f88`；verdict pass，P0/P1=0，P2=2，P3=7；审计复跑 467 passed / 1 ignored、zip/QA 证据一致）。H14（后端硬化/真实模型）与 H15（桌面交互/UI 扩展）已从 `740229e` 并行启动，文件域不重叠。安装器/签名 blocked-on-user（MSVC/NSIS/WiX/证书缺失）；真实模型执行待 H14 验证。前端使用项目内 npm（仅 `desktop/`），无需 MSVC。
+W0（F00 契约 + B01 transcript/模型目录）、W1（B02 + F01）、W2 后端（B03/B05D/B06/B05）均已合并。B06 已交付真实 Magpie 目录、`reasoning_effort` 贯通和默认 fail-closed 校验（`c156b32`，408 passed / 1 ignored）。B05 已交付 `40acc8d..c40fe5e`（7 个提交），独立审计 verdict `pass`（P0/P1=0），已合入 main `6b3e28c..1fe4995`，主仓复验 433 passed / 1 ignored。F01 已合入 main `00a34e7`（Tauri 壳、IPC 桩、sidecar 骨架；GNU 构建通过并真实拉起窗口），F02 已合入 main `cd8b902`（设计系统 17 files；`npm run build` exit 0），F03 已合入 main `c95d884`（数据层 14 files；`vitest` 30 passed / 1 skipped，真实 server HTTP+SSE 联调通过），F04 已合入 main `165d62e`（Thread 时间线 4 files；`npm run build` exit 0），F05 已合入 main `04e3ca2`（Plan DAG 7 files；`npm run build` exit 0；429 后切 ds4.1-flash 收尾）。B04H 已合入 main `3bbb754..b93b5f3`（独立复审 pass，P0/P1/P2=0、P3=1；467 passed / 1 ignored），F06 已合入 main `0ab3e9c`（Review 6 files/864 insertions；`npm run build` exit 0），F07 已合入 main `c1edff1`（Settings 6 files/940 insertions；`npm run build` exit 0）。F08 已合入 main `a641317`+`a73ab91`（Desktop 集成 12 files/2030 insertions；真实 sidecar/token/四页接线；独立验收确认 4 个 `.hive-route-slot` 常驻、Settings 选择跨路由保留、token 不落 URL/storage、关窗无残留）。F09 已合入 main `3ac12db`+`e515cd7`（portable zip 7,008,715 B、SHA-256 `8aa6ec…`；QA 两次 PASS、清理故障注入 exit 1、干净解压四页/键盘 QA 通过；`.gitignore` 追加 `/outputs/` 为 H00 批准的入库卫生例外）。W1–W7 完成；A01 独立审计已合入 main `76593ff`（worktree `7565f88`；verdict pass，P0/P1=0，P2=2，P3=7；审计复跑 467 passed / 1 ignored、zip/QA 证据一致）。H14 已合入 main `e5dfd7b`（CSP、retry 主场景、`audit_error` 注入、EventKind 显式别名、真实模型），H15 已合入 main `55fc42e`（Settings token 只读、HTTP 409 文案、sidecar 去重、QA 数据隔离、UI 扩展层）。A01 P2/P3 见 §10 收口表：除 retry 窄 TOCTOU、CSP 未抓 WebView console、隐藏页未做 profiler、Settings 窄窗信息密度外均已关闭或转为可接受遗留。安装器/签名 blocked-on-user（MSVC/NSIS/WiX/证书缺失）；真实模型已由 H14 验证（Mission `m_e61a4eca…` 终态 `done`，transcript 1 turn / 1 assistant）。前端使用项目内 npm（仅 `desktop/`），无需 MSVC。
 
 ## 1. 当前基线
 
 - 仓库：`D:\Downloads\24096\Documents\AAA_codex_code\Hive`
-- 代码基线：`e515cd7`（F09 合并后）；白板/编排文档提交另计，以 `git log -1` 为准。
+- 代码基线：`55fc42e`（H14/H15 合并后）；最终 packaging 提交与白板/编排文档提交另计，以 `git log -1` 为准。
 - Rust workspace + HTTP/SSE + 极简 Web 控制台；SQLite schema V7（B01 已加 `agent_messages`），事件 schema V1，Handoff schema V1。
 - 远端 `origin=https://github.com/CommitByRyan/Hive.git`；`origin/main=38a7fa5`（0.1.2 已推送）。
-- main 领先 `origin/main` 90 个提交（截至 H14/H15 白板登记；W0/W1/W2 实现、`docs/desktop/` 编排、PROTOCOL 收口、B05D/ADR、B06、B05、B04/B04H、F01–F09、A01、H14/H15 派发），未 push。
+- main 领先 `origin/main` 93 个提交（截至 H14/H15 合并与本次白板记录；W0/W1/W2 实现、`docs/desktop/` 编排、PROTOCOL 收口、B05D/ADR、B06、B05、B04/B04H、F01–F09、A01、H14/H15），未 push。
 - 本机 Magpie 网关 `http://127.0.0.1:3425/v1`；`auto/*` 组 9 个模型，`workbuddy/*`/`workbuddy-ai/*`/`qoder-cn/*` 为固定路由备选。
 
 ## 2. 后端缺口（桌面必须补齐，不假设已有）
@@ -49,8 +49,8 @@ W0（F00 契约 + B01 transcript/模型目录）、W1（B02 + F01）、W2 后端
 | F08 | Desktop 集成（已合并） | `desktop/src/main.tsx`、`desktop/src/app/**`、`styles.css`、`src-tauri/**`；真实 sidecar + 四页 | `auto/deepseek-v4-pro` xhigh | F01–F07、B03/B04/B05 | W6 done |
 | F09 | 打包/QA（已合并） | `desktop/scripts/**`、`desktop/package/**`、`docs/desktop/PACKAGING.md`；portable zip + launcher + SHA256 + 四页/键盘 QA | `auto/deepseek-v4.1-flash` high | F08 | W6 done |
 | A01 | 独立审计（已完成） | 只读，`docs/desktop/audits/A01-*.md` | `auto/deepseek-v4-pro` xhigh（429 fallback kimi-k3.1-pro high / mimo-v2.6-pro high） | F08、F09、B01–B05 | W7 done/pass |
-| H14 | 后端硬化与真实模型验收 | CSP（`tauri.conf`）、B05 retry 活跃循环边界、B04H `audit_error` 故障注入、EventKind legacy 歧义、真实 Magpie Mission 闭环 | `auto/deepseek-v4-pro` xhigh | A01；H15 不碰 `tauri.conf` | H 硬化 active |
-| H15 | 桌面交互收口与 UI 扩展 | Settings token 误导、409 展示、隐藏页重渲染、`sidecar_start` 并发、QA 数据隔离、`UI_EXTENSION.md`、`ANTIGRAVITY_HANDOFF.md` | `auto/glm-5.3` max | A01；不碰 `crates`/`desktop/src-tauri` | H 硬化 active |
+| H14 | 后端硬化与真实模型验收 | CSP（`tauri.conf`）、B05 retry 活跃循环边界、B04H `audit_error` 故障注入、EventKind legacy 歧义、真实 Magpie Mission 闭环 | `auto/deepseek-v4-pro` xhigh | A01；H15 不碰 `tauri.conf` | H 硬化 done/merged `e5dfd7b` |
+| H15 | 桌面交互收口与 UI 扩展 | Settings token 误导、409 展示、隐藏页重渲染、`sidecar_start` 并发、QA 数据隔离、`UI_EXTENSION.md`、`ANTIGRAVITY_HANDOFF.md` | `auto/glm-5.3` max（429 后 ds4.1-flash high 收尾） | A01；不碰 `crates`/`desktop/src-tauri` | H 硬化 done/merged `55fc42e` |
 
 ## 4. 依赖图
 
@@ -106,7 +106,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | W5 | F06 + F07 均 done | 均已合并 |
 | W6 | F08 done → F09 done | F08 已合并；F09 已合并 `3ac12db`+`e515cd7`；W6 完成 |
 | W7 | A01 done/pass | 已合并；P0/P1=0，P2=2，P3=7 |
-| H | H14 + H15 并行 | A01 后续硬化；H14 后端、H15 桌面，文件域不重叠 |
+| H | H14 + H15 done | 均已合并；H14 `e5dfd7b`、H15 `55fc42e` |
 
 每轮最多 3 个写对话；W1 起按依赖合并结果逐个放行。H00 已批准 `desktop/` 内项目级 npm；未批准安装 MSVC 等系统工具。F01 已证明 GNU 工具链可构建并拉起壳。F08、F09、A01 均已合并；portable zip 可交付；安装器/签名 blocked-on-user（MSVC/NSIS/WiX/证书缺失）。W7/A01 已完成（pass）。
 
@@ -155,8 +155,8 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | F08 Desktop 集成（W6） | `01a22142-42b2-7b10-9939-421979f5c915` | `auto/deepseek-v4-pro` xhigh | `main.tsx`/`app/**`/`styles.css`/`src-tauri/**`；真实 sidecar 进程树 + base_url/token、Mission 列表/新建、四页接线、错误态；只读复用 design/data/views | `C:\Users\24096\.codex\worktrees\b55f\Hive`，分支 `codex/f08-integration`，基线 `1a7c537` | done, merged main `a641317`+`a73ab91`; worktree `a809594`; independent pass |
 | F09 桌面打包与 QA（W6） | `01a226a8-582c-7913-b392-c5327b35cd43` | `auto/deepseek-v4.1-flash` high | `desktop/scripts/**`、`desktop/package/**`、`docs/desktop/PACKAGING.md`；portable zip、launcher、SHA256、四页/键盘/错误态 QA；安装器/签名 blocked-on-user | `C:\Users\24096\.codex\worktrees\6042\Hive`，分支 `codex/f09-packaging`，基线 `a73ab91` | done, merged main `3ac12db`+`e515cd7`; worktree `ef69aca`; independent QA pass |
 | A01 桌面独立审计（W7） | `01a226c7-b326-7193-8b70-2a67ef27b172` | `auto/deepseek-v4-pro` xhigh | 只读审计 F01–F09 全链、token/CORS、sidecar 生命周期、四页交互/键盘/错误态、portable zip/哈希、文档与证据一致性 | `C:\Users\24096\.codex\worktrees\2742\Hive`，分支 `codex/a01-desktop-audit`，基线 `0f00027`，HEAD `7565f88` | done, merged `76593ff`; verdict pass; P0/P1=0, P2=2, P3=7 |
-| H14 后端硬化与真实模型验收 | `01a22741-2c5c-77e2-974c-1ae4ba77f612` | `auto/deepseek-v4-pro` xhigh | CSP（`tauri.conf`）、B05 retry 活跃循环边界、B04H `audit_error` 故障注入、EventKind legacy 歧义、真实 Magpie `auto/deepseek-v4.1-flash` Mission 闭环；不改 `desktop/src`、白板、schema | `C:\Users\24096\.codex\worktrees\ed5d\Hive`，分支 `codex/h14-hardening`，基线 `740229e` | active; 与 H15 文件域不重叠 |
-| H15 桌面交互收口与 UI 扩展层 | `01a22741-5e39-75a3-87e3-c2cf73ac46af` | `auto/glm-5.3` max | Settings token 误导、409 展示、隐藏页重渲染、`sidecar_start` 并发、QA 默认数据目录隔离、UI token/theme 扩展层、`UI_EXTENSION.md`、`ANTIGRAVITY_HANDOFF.md`；不改 `crates`、`desktop/src-tauri`、白板 | `C:\Users\24096\.codex\worktrees\4ee9\Hive`，分支 `codex/h15-ui-extension`（worktree detached HEAD `740229e`），基线 `740229e` | active; 不碰 H14 独占的 `tauri.conf` |
+| H14 后端硬化与真实模型验收 | `01a22741-2c5c-77e2-974c-1ae4ba77f612` | `auto/deepseek-v4-pro` xhigh | CSP（`tauri.conf`）、B05 retry 活跃循环边界、B04H `audit_error` 故障注入、EventKind legacy 歧义、真实 Magpie `auto/deepseek-v4.1-flash` Mission 闭环；不改 `desktop/src`、白板、schema | `C:\Users\24096\.codex\worktrees\ed5d\Hive`，分支 `codex/h14-hardening`，基线 `740229e`，HEAD `26b013b` | done, merged `e5dfd7b`; verify 470/1; real model pass; retry narrow TOCTOU residual |
+| H15 桌面交互收口与 UI 扩展层 | `01a22741-5e39-75a3-87e3-c2cf73ac46af` | `auto/glm-5.3` max；WorkBuddy 429 后 `auto/deepseek-v4.1-flash` high 收尾 | Settings token 只读、HTTP 409 文案、隐藏页 memo、`sidecar_start` 去重、QA 临时 LOCALAPPDATA 隔离、UI token/theme 扩展层、`UI_EXTENSION.md`、`ANTIGRAVITY_HANDOFF.md`；不改 `crates`、`desktop/src-tauri`、白板 | `C:\Users\24096\.codex\worktrees\4ee9\Hive`，分支 `codex/h15-ui-extension`（worktree detached HEAD `740229e`），基线 `740229e`，HEAD `bf00733` | done, merged `55fc42e`; build/vitest/QA pass; memo profiler residual |
 
 - B01 worktree：`C:\Users\24096\.codex\worktrees\dbfe\Hive`（detached HEAD，基线 `5efd2bd`）。
 - B02 worktree：`C:\Users\24096\.codex\worktrees\7492\Hive`（detached HEAD，基线 `67cf970`）。
@@ -176,8 +176,8 @@ B01+B02+B03+B06+B05+B04 ──> A01
 - F08 worktree：`C:\Users\24096\.codex\worktrees\b55f\Hive`（分支 `codex/f08-integration`，基线 `1a7c537`，HEAD `a809594`，已合并）。
 - F09 worktree：`C:\Users\24096\.codex\worktrees\6042\Hive`（分支 `codex/f09-packaging`，基线 `a73ab91`，HEAD `ef69aca`，已合并）。
 - A01 worktree：`C:\Users\24096\.codex\worktrees\2742\Hive`（分支 `codex/a01-desktop-audit`，基线 `0f00027`，HEAD `7565f88`，已合并）。
-- H14 worktree：`C:\Users\24096\.codex\worktrees\ed5d\Hive`（分支 `codex/h14-hardening`，基线 `740229e`，HEAD `740229e`，clean，active）。
-- H15 worktree：`C:\Users\24096\.codex\worktrees\4ee9\Hive`（分支 `codex/h15-ui-extension` 指针在 `740229e`；worktree detached HEAD `740229e`，clean，active）。
+- H14 worktree：`C:\Users\24096\.codex\worktrees\ed5d\Hive`（分支 `codex/h14-hardening`，基线 `740229e`，HEAD `26b013b`，clean，已合并）。
+- H15 worktree：`C:\Users\24096\.codex\worktrees\4ee9\Hive`（分支 `codex/h15-ui-extension` 指针在 `bf00733`；worktree detached HEAD `bf00733`，clean，已合并）。
 - W0 派发基线 commit：`5efd2bd`（docs/desktop 白板与编排手册）。
 - W0 合并后 main：`f42e9b3`；`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored（hive-llm Magpie smoke）。
 - B02 合并后 main：`8bb339f`；`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。
@@ -190,6 +190,8 @@ B01+B02+B03+B06+B05+B04 ──> A01
 - F08 合并后 main：`a73ab91`（`a641317` feat + `a73ab91` fix）；worktree `a809594`；12 个 desktop 文件、2030 insertions；`npm run build` exit 0（76 modules）；GNU release 重建 exit 0；独立验收确认 4 个 `.hive-route-slot` 常驻、Settings 选择跨路由保留、token 不落 URL/localStorage/sessionStorage、关窗后 desktop 与 hive-server 均无残留。
 - F09 合并后 main：`3ac12db`（`478c604` feat）+ `e515cd7`（`ef69aca` fix，QA 清理）；worktree 基线 `a73ab91`；portable zip `C:\Users\24096\.codex\worktrees\6042\Hive\outputs\desktop\HiveDesktop-0.1.0-win-x64.zip` 7,008,715 B，SHA-256 `8aa6ec56ab61effcd9146943225fa883dd4461c035239365511dc20dfdd811ee`；独立验收 npm build exit 0、server/desktop release 重建 exit 0、`qa-portable.ps1` 正常两次 PASS（端口 5619/5638）、`-FailAfterLaunch` exit 1 且清理本次实例、既有实例未被误杀；zip 含 7 文件（desktop/server/WebView2Loader/launcher/README/INSTALL/SHA256SUMS），无 db/token/log/data；干净解压默认发现启动（端口 27502）、live 200、无 token 401、伪 token 401、UI 已连接、四页常驻/空态/Tab 焦点/409 错误码/900×650 与 1200×800 无横向溢出通过，关窗无残留；QA 在默认数据目录 `%LOCALAPPDATA%\HiveDesktop\data` 创建一条 QA Mission（未删除用户数据）。真实模型执行未验证；409 仅显示错误码未同时显示 HTTP 状态（P3）。
 - A01 合并后 main：`76593ff`（`7565f88`）；worktree `2742`；仅新增 `docs/desktop/audits/A01-desktop-audit.md` 39 行；verdict `pass`，P0/P1=0，P2=2（CSP null、B05 retry 活跃循环边界），P3=7；独立复核确认 CSP、Settings token、B05 retry、zip 哈希/包内 7 文件与文档一致；A01 自跑 npm build exit 0、`verify.ps1` 467 passed / 1 ignored、portable QA PASS + `-FailAfterLaunch` exit 1。
+- H14 合并后 main：`e5dfd7b`（`26b013b`）；9 文件 +437/−13；`verify.ps1` fmt/clippy/test 全绿，470 passed / 0 failed / 1 ignored；定向 retry/audit_error/EventKind/numeric-string 测试均 ok；CSP release 包由 main 重构建后窗口/sidecar/live 200 通过；真实 Magpie Mission `m_e61a4eca-3cc7-4a8e-9910-2aa2c6cc629d` 终态 `done`，模型 `auto/deepseek-v4.1-flash`，transcript 1 turn / 1 assistant（`1 加 1 等于 2。`），事件到 `mission.done`；无 Key 入库。
+- H15 合并后 main：`55fc42e`（`bf00733`）；19 文件 +399/−99；`npm run build` exit 0（76 modules，CSS 25.81 kB、JS 294.54 kB）；`vitest` 7 files、35 passed / 1 skipped（live-server 4 条集成测试已运行通过，唯一 skip 为“binary missing”包装测试）；H15 自报旧 zip sha 不采用，最终 zip 由 H00 在 H14/H15 合并后重建为 `HiveDesktop-0.1.0-win-x64.zip` 7,008,086 B、SHA-256 `f17033f074254abb868db1008ec44587e2a4454457bf260525fce9b2f2c1d959`（见 `PACKAGING.md`），`qa-portable.ps1` PASS：窗口/sidecar/live 200/无 token 401/伪 token 401/关窗无残留/用户默认数据目录未变；截图 `thread-409.png`、`settings-token-readonly.png`、`route-state-retained.png` 已复核。
 - F01 合并后 main：`00a34e7`；worktree `c46d7ab`；`desktop/` 32 files / 7069 insertions；`npm run build` → exit 0（Vite 30 modules）；GNU `cargo build --release` → exit 0；release exe 真实拉起 `Hive Desktop` 窗口 Responding=True；无 `/api/health`、`/api/state` 调用；token 仅 `token_configured` 布尔。
 - F02 合并后 main：`cd8b902`；worktree `46d682d`；`desktop/src/design/` 17 files / 1325 insertions；`npm run build` → exit 0（tsc + Vite 30 modules）；`npx tsc --build` → exit 0；token 覆盖 Mission/Run/Node/Approval 契约枚举；preview 未挂载、未做视觉走查。
 - F03 合并后 main：`c95d884`；worktree `f159c2e`；`desktop/src/data/` 12 files + package/lock，3201 insertions；`npm run build` → exit 0；`vitest` → 30 passed / 1 skipped（5 files）；真实 server `HIVE_READY port=17999`：无 token 401、health 200 schema 7、state 200、models 200、transcript 200、SSE `mission.created seq=2`、delta 200 握手；无残留进程/临时目录。
@@ -228,34 +230,50 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | F07 未挂载 main.tsx，未接真实目录/保存；token 生命周期归宿主；未做浏览器视觉/键盘走查 | 设置表单只在 fixtures 上验证；真实保存与 token 注入由 F08/宿主接线 | 后续阶段 |
 | `docs/PROTOCOL.md` §10 需补 V7 行（B01 已写 ADR 0007，未碰 PROTOCOL） | 仍待 H00 收口 | H00 |
 | transcript 响应多一个 `next_turn_offset` 附加字段（§4.2 未列，F03 可忽略或使用） | 良性附加，是否要求移除由 H00 定 | H00 |
-| EventKind 反序列化用“首个 `_` → `.`”兼容旧 snake_case | 未来若事件 domain 名含下划线（如 `agent_session.created`）会歧义；新增事件时须约束 domain 为单词或改显式映射 | H00 裁决/后续 ADR |
+| EventKind 反序列化用“首个 `_` → `.`”兼容旧 snake_case | 未来若事件 domain 名含下划线会歧义 | 已由 H14 关闭：`EventKind::parse_legacy()` 显式别名表，未知/歧义拒绝；ADR 0012 |
 | `insert_agent_message` 是普通 INSERT，靠 `UNIQUE(turn_id, ordinal)` 拦重复 | 已由 B05 解决：`ON CONFLICT DO NOTHING` + 稳定 `am_{turn_id}_{ordinal}`，同 turn 重放幂等测试通过 | done |
 | pause 只改 mission/run 状态，不停止在途 Node | 已由 B05 验证：node 边界暂停，在途节点跑完后停在循环轮询，resume 续跑 | done |
-| B05 retry 在 mission 仍有活跃循环时的边界 | `resume_mission_after_retry` 返回 409 时节点可能停在 ready 而活跃 scheduler 不拾取；设计 §5 只承诺无活跃循环场景 | 遗留 P2，B04 后做 B05 硬化或并入 A01 |
+| B05 retry 在 mission 仍有活跃循环时的边界 | 主场景已由 H14 关闭：活跃检查先于状态变更，409 不产生孤儿 ready；仍有一个窄 TOCTOU 窗口 | 已关闭主场景；窄 TOCTOU 保留为残余 |
 | B05 两处死代码与自动启动失败仅日志 | `DegradeReason::BudgetExceeded`、`finish_mission_and_emit` 无调用方；`create_mission` 启动失败只 eprintln | 遗留 P3，不阻塞 |
 | B04 merge 工具事件未走统一 tool_calls/tool_audit | approve 执行的 merge 用 `append_event` 写 `node.tool_call`/`node.tool_result`，未落 `tool_calls` 事实行与 `tool_audit` 链 | 已由 B04H 修复：approve merge 走 `append_approval_tool_event`，同事务落 tool_calls/budget/tool_audit | done |
 | B04 `fs.write` approval diff 按项目根计算 | 生产工具写入根是 `sandbox_dir`，同名文件可能产生误导性 diff | 已由 B04H 修复：按 `resolve_relative` 结果与实际工具工作区根计算；未配 sandbox 时仍回退 workspace_root | done（残余风险已记录） |
 | B04 Git/diff 在 async handler 同步执行 | 高并发会阻塞 Tokio 工作线程；ADR 0011 已披露 | 已由 B04H 修复：git/diff 移入 `spawn_blocking`；仍用 Tokio 默认池，无独立硬上限 | done（残余风险已记录） |
-| B04H result 审计失败 `audit_error` 故障注入未覆盖 | 代码保留 merged/conflicts + audit_error，但无端到端故障注入测试 | 遗留 P3，A01 或后续硬化 |
+| B04H result 审计失败 `audit_error` 故障注入未覆盖 | 代码保留 merged/conflicts + audit_error | 已由 H14 关闭：测试 seam + 端到端回归 |
 | B04H `spawn_blocking` 无独立有界池 | 高并发 diff/merge 与运行时共享 Tokio 默认池 | 遗留风险，后续按负载观测再定 |
 | B04H 未配 sandbox 时 `fs.write` diff 回退 workspace_root | 仅影响未配置工具 sandbox 的部署形态 | 遗留风险，F08/部署时校验 |
 | F08 四页常驻会提前请求 Review worktrees | 页面启动即挂载，client 就绪时 Review 做一次 `/api/worktrees`，即使当前在 Thread；单次请求、无轮询 | 可接受；F09/A01 复核 |
-| F08 隐藏页仍随 store 重渲染 | 只切换 `hidden`，未做虚拟化；当前四页规模小 | 低风险；后续大列表再优化 |
+| F08 隐藏页仍随 store 重渲染 | 只切换 `hidden`，未做虚拟化 | H15 已加 memo/稳定回调；未做 profiler 基准，保留为残余 |
 | F08 `desktop/src-tauri/Cargo.lock` 锁定 hyper 1.12.0 | 本机离线缓存无 1.13.0 crate；仅 desktop 子 workspace，主 workspace 未变 | 记录，不阻塞 |
 | F09 安装器/签名不可交付 | MSVC/Build Tools、NSIS/WiX、代码签名证书均缺失；Tauri `bundle.active=false` | blocked-on-user；portable zip 已合入 main，不声称可安装 |
 | F09 打包提交含 `.gitignore` 追加 `/outputs/` | 超出 prompt 明列的 desktop/scripts、desktop/package、PACKAGING.md 范围；用途是阻止 zip 入库 | H00 已批准为例外，不移除 |
-| F09 真实模型执行未验证；409 仅显示错误码 | 默认数据目录为空，Settings 显示空态；终态 Mission 追加消息显示 `mission_not_accepting_messages`，未同时显示 HTTP 409（P3） | A01/后续 |
-| F09 QA 在默认数据目录留下一条 QA Mission | `%LOCALAPPDATA%\HiveDesktop\data`；未删除用户数据，用户可自行清理 | 记录，不阻塞 |
-| A01 P2：Tauri `security.csp:null` | WebView 无 CSP 纵深防御 | 后续硬化（单列小任务，不在本轮顺手改） |
-| A01 P3：Settings token 输入被 `saveSettings` 静默忽略 | 仅保存 defaultModel/defaultEffort，但 UI 仍提示“已保存”；token 未接入宿主 | 遗留 P3，后续硬化 |
-| A01 P3：`sidecar_start` 并发竞态 | Rust 命令无互斥；前端 bootingRef 已串行，正常 UI 路径安全 | 遗留 P3，后续硬化 |
+| F09 真实模型执行未验证；409 仅显示错误码 | 真实模型已由 H14 验证；H15 已显示 `HTTP 409 · code` | done |
+| F09 QA 在默认数据目录留下一条 QA Mission | F09 历史 Mission 仍在 `%LOCALAPPDATA%\HiveDesktop\data`；H15 起 QA 使用临时 LOCALAPPDATA 并快照校验用户目录未变 | 新 QA 已隔离；历史数据不删除 |
+| A01 P2：Tauri `security.csp:null` | WebView 无 CSP 纵深防御 | 已由 H14 关闭：生产 CSP + `devCsp`；release 启动验证通过 |
+| A01 P3：Settings token 输入被 `saveSettings` 静默忽略 | 仅保存 model/effort，但 UI 提示“已保存” | 已由 H15 关闭：移除输入，改为只读说明 |
+| A01 P3：`sidecar_start` 并发竞态 | Rust 命令无互斥 | H15 已在前端加 start coordinator + 去重/失败重试测试；Rust 命令本身仍未加锁 |
+| H14 残余：retry 窄 TOCTOU | 活跃检查通过到 `resume_mission_after_retry` 之间 mission 并发启动时，节点可能转 ready 后被拒收 | 残余，暂不做 spawn 预留/大改 runtime |
+| H14 残余：CSP 未抓 WebView console | 通过窗口启动 + sidecar 可达 + `connect-src` 白名单验证；未从 JS console 证明零 violation | 残余，后续可用 WebView 调试验证 |
+| H15 残余：隐藏页未做 profiler | 仅 React.memo/稳定回调；未引入 selector/基准 | 残余，低风险 |
+| H15 残余：Settings 窄窗信息密度 | 单列滚动可用，未做视觉重设计 | 残余，低风险 |
 
 ### A01 审计结果（2026-11-29，pass）
 
 - verdict `pass`；P0/P1=0；P2=2、P3=7，均不阻塞。
-- P2：`tauri.conf.json` `security.csp=null`；B05 retry 在 mission 仍有活跃循环时可能 409 后节点停 ready（既有记录）。
-- P3：Settings token 输入被静默忽略且提示“已保存”；409 只显示错误码；B04H `audit_error` 故障注入未覆盖；EventKind 旧 snake_case 首下划线歧义；F08 隐藏页随 store 重渲染；`sidecar_start` 并发竞态；QA 默认数据目录留下 Mission。
-- 硬化建议：CSP 单列小任务；Settings token 要么隐藏输入、要么接宿主注入并明确提示；409 显示 HTTP 状态；其余并入后续 hardening/A01 清单，不在本轮顺手改。
+- 收口表：
+
+| A01 项 | 状态 | 证据 |
+|---|---|---|
+| P2 CSP `security.csp:null` | closed | H14 `e5dfd7b`：生产 CSP + `devCsp`；main 重建 release + portable QA 窗口/sidecar/live 通过 |
+| P2 B05 retry 活跃循环边界 | closed（主场景）+ residual（窄 TOCTOU） | H14 定向测试 `retry_node_with_active_loop_returns_409_without_orphan_ready`；并发启动窗口仍存 |
+| P3 Settings token 静默忽略 | closed | H15 移除输入，改为宿主注入只读说明 |
+| P3 409 仅错误码 | closed | H15 `describeActionError` + 测试/截图显示 `HTTP 409 · mission_not_accepting_messages` |
+| P3 `audit_error` 未故障注入 | closed | H14 `merge_result_audit_failure_preserves_merge_and_reports_audit_error` 通过 |
+| P3 EventKind legacy 歧义 | closed | H14 `parse_legacy()` 显式别名 + ADR 0012 + 回归测试 |
+| P3 隐藏页重渲染 | partial | H15 memo/稳定回调；未做 profiler，保留残余 |
+| P3 `sidecar_start` 并发 | closed（UI 层） | H15 start coordinator + 去重/失败重试测试；Rust 命令未加锁 |
+| P3 QA 默认数据目录 | closed（新 QA） | H15 临时 LOCALAPPDATA + 用户目录快照；历史 F09 Mission 保留不删 |
+
+- 剩余 only：安装器/签名 blocked-on-user；H14 retry 窄 TOCTOU；CSP 未从 WebView console 抓零 violation；H15 隐藏页 memo 未做 profiler；Settings 窄窗信息密度。其余 A01 P2/P3 已关闭。
 
 ## 11. H00 裁决（2026-11-25，已生效）
 
