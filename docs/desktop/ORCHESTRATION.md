@@ -132,17 +132,21 @@
 - 验收：真实 release exe 拉起 sidecar，token 只留内存，四页常驻且路由切换保留局部状态，错误可操作，关窗无残留。已由独立验收确认。
 - 模型：`auto/deepseek-v4-pro` xhigh。
 
-### F09 桌面打包与 QA（W6，active）
+### F09 桌面打包与 QA（W6，done）
 
 - 输出：`desktop/scripts/**`、`desktop/package/**`、`docs/desktop/PACKAGING.md`；portable zip（含 `hive-desktop.exe` + 同目录 `hive-server.exe` + launcher + `SHA256SUMS.txt`）。
 - 验收：干净解压即用；不设 `HIVE_SERVER_EXE`/`HIVE_DATA_DIR` 也能拉起 sidecar；四页/键盘/空态/错误态 QA；包内无 token/数据/日志。安装器/签名 blocked-on-user（MSVC/NSIS/WiX/证书缺失），不得声称“可安装”。
 - 模型：`auto/deepseek-v4.1-flash` high。
+- 合并：main `3ac12db`（feat）+ `e515cd7`（fix，QA 清理）；worktree `C:\Users\24096\.codex\worktrees\6042\Hive`，分支 `codex/f09-packaging`，HEAD `ef69aca`。
+- 交付物：`C:\Users\24096\.codex\worktrees\6042\Hive\outputs\desktop\HiveDesktop-0.1.0-win-x64.zip`，7,008,715 B，SHA-256 `8aa6ec56ab61effcd9146943225fa883dd4461c035239365511dc20dfdd811ee`。
+- 遗留：真实模型执行未验证；安装器/签名 blocked-on-user；QA 在默认数据目录留下一条 QA Mission；409 仅显示错误码（P3）。
 
 ### A01 独立审计（W7）
 
+- F09 已放行 A01；基线为 F09 合并后的 main（含桌面白板与编排文档提交）。
 - 输出：`docs/desktop/audits/A01-*.md`（只读）。
 - 验收：P0/P1 分级、结论可合并/需修复。
-- 模型：`auto/kimi-k3.1-pro` high；可选 `workbuddy-ai/gpt-6.2-sol` ultra 只做一次深审。
+- 模型：`auto/deepseek-v4-pro` xhigh；429 时按序 fallback `auto/kimi-k3.1-pro` high / `auto/mimo-v2.6-pro` high，不在一轮中途换模并记录原因。
 
 ## 3. 模型矩阵
 
