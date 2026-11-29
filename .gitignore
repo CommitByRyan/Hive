@@ -8,5 +8,6 @@
 /sandbox/
 /tmp/
 /work/
+/outputs/
 *.log
 

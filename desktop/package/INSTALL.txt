@@ -1,0 +1,37 @@
+Hive Desktop __VERSION__ - first run
+====================================
+
+1. Extract the whole zip archive to a writable folder.
+   Do not run the executables from inside the zip preview.
+
+2. Optional: verify the package.
+   Open PowerShell in this folder and run:
+
+     Get-FileHash .\hive-desktop.exe, .\hive-server.exe -Algorithm SHA256
+
+   Compare the output with SHA256SUMS.txt.
+
+3. Check WebView2.
+   Windows 11 normally includes the Evergreen WebView2 Runtime. If the app
+   exits immediately or shows no window, install it from:
+   https://developer.microsoft.com/microsoft-edge/webview2/
+
+4. Start the app.
+   Double-click start-hive-desktop.cmd, or run hive-desktop.exe.
+   Keep hive-server.exe and WebView2Loader.dll in the same folder.
+
+5. First run writes data to:
+     %LOCALAPPDATA%\HiveDesktop\data
+
+6. Closing the window stops both hive-desktop.exe and its hive-server.exe
+   child process. If a crash leaves a process behind, end it in Task Manager.
+
+Troubleshooting
+---------------
+  - "hive-server.exe not found": re-extract the full archive.
+  - Window never appears: install/repair WebView2, check antivirus blocks.
+  - Port/connection error: close other Hive Desktop instances and retry.
+  - Model catalog empty: set HIVE_BASE_URL/HIVE_MODEL/HIVE_API_KEY in the
+    environment before launching, then use Settings to refresh.
+
+No installer and no code signature are provided in this portable build.
