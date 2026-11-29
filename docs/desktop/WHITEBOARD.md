@@ -2,27 +2,27 @@
 
 > 桌面子项目唯一看板。由 H00-D 维护；H00-D 只改本文件与 `docs/desktop/ORCHESTRATION.md`，不改根 `WHITEBOARD.md`。
 > 所有桌面实现对话开工前先读本文件、`docs/desktop/ORCHESTRATION.md` 与根 `AGENTS.md`。
-> 最近更新：2026-11-29（F01–F08 已合并；B04H 已合并；F09 已交付，待 H00 合并）
+> 最近更新：2026-11-29（F01–F09 已合并；B04H 已合并；W6 完成；W7/A01 待 H00 放行）
 
 ## 0. 结论先行
 
 Hive Desktop = Rust 后端（复用现有 `hive-server`/执行内核）+ Tauri 2 + React 19 + TypeScript。不是 Electron，不是浏览器套壳。
 前端定位：Codex 式本地多 Agent 操作台，三模式 Thread（Mission 对话）/ Plan（DAG/Agent）/ Review（diff/worktree/审批）。
-W0（F00 契约 + B01 transcript/模型目录）、W1（B02 + F01）、W2 后端（B03/B05D/B06/B05）均已合并。B06 已交付真实 Magpie 目录、`reasoning_effort` 贯通和默认 fail-closed 校验（`c156b32`，408 passed / 1 ignored）。B05 已交付 `40acc8d..c40fe5e`（7 个提交），独立审计 verdict `pass`（P0/P1=0），已合入 main `6b3e28c..1fe4995`，主仓复验 433 passed / 1 ignored。F01 已合入 main `00a34e7`（Tauri 壳、IPC 桩、sidecar 骨架；GNU 构建通过并真实拉起窗口），F02 已合入 main `cd8b902`（设计系统 17 files；`npm run build` exit 0），F03 已合入 main `c95d884`（数据层 14 files；`vitest` 30 passed / 1 skipped，真实 server HTTP+SSE 联调通过），F04 已合入 main `165d62e`（Thread 时间线 4 files；`npm run build` exit 0），F05 已合入 main `04e3ca2`（Plan DAG 7 files；`npm run build` exit 0；429 后切 ds4.1-flash 收尾）。B04H 已合入 main `3bbb754..b93b5f3`（独立复审 pass，P0/P1/P2=0、P3=1；467 passed / 1 ignored），F06 已合入 main `0ab3e9c`（Review 6 files/864 insertions；`npm run build` exit 0），F07 已合入 main `c1edff1`（Settings 6 files/940 insertions；`npm run build` exit 0）。F08 已合入 main `a641317`+`a73ab91`（Desktop 集成 12 files/2030 insertions；真实 sidecar/token/四页接线；独立验收确认 4 个 `.hive-route-slot` 常驻、Settings 选择跨路由保留、token 不落 URL/storage、关窗无残留）。W1–W6 完成；F09 打包/QA active，portable zip 可交付，安装器/签名 blocked-on-user。前端使用项目内 npm（仅 `desktop/`），无需 MSVC。
+W0（F00 契约 + B01 transcript/模型目录）、W1（B02 + F01）、W2 后端（B03/B05D/B06/B05）均已合并。B06 已交付真实 Magpie 目录、`reasoning_effort` 贯通和默认 fail-closed 校验（`c156b32`，408 passed / 1 ignored）。B05 已交付 `40acc8d..c40fe5e`（7 个提交），独立审计 verdict `pass`（P0/P1=0），已合入 main `6b3e28c..1fe4995`，主仓复验 433 passed / 1 ignored。F01 已合入 main `00a34e7`（Tauri 壳、IPC 桩、sidecar 骨架；GNU 构建通过并真实拉起窗口），F02 已合入 main `cd8b902`（设计系统 17 files；`npm run build` exit 0），F03 已合入 main `c95d884`（数据层 14 files；`vitest` 30 passed / 1 skipped，真实 server HTTP+SSE 联调通过），F04 已合入 main `165d62e`（Thread 时间线 4 files；`npm run build` exit 0），F05 已合入 main `04e3ca2`（Plan DAG 7 files；`npm run build` exit 0；429 后切 ds4.1-flash 收尾）。B04H 已合入 main `3bbb754..b93b5f3`（独立复审 pass，P0/P1/P2=0、P3=1；467 passed / 1 ignored），F06 已合入 main `0ab3e9c`（Review 6 files/864 insertions；`npm run build` exit 0），F07 已合入 main `c1edff1`（Settings 6 files/940 insertions；`npm run build` exit 0）。F08 已合入 main `a641317`+`a73ab91`（Desktop 集成 12 files/2030 insertions；真实 sidecar/token/四页接线；独立验收确认 4 个 `.hive-route-slot` 常驻、Settings 选择跨路由保留、token 不落 URL/storage、关窗无残留）。F09 已合入 main `3ac12db`+`e515cd7`（portable zip 7,008,715 B、SHA-256 `8aa6ec…`；QA 两次 PASS、清理故障注入 exit 1、干净解压四页/键盘 QA 通过；`.gitignore` 追加 `/outputs/` 为 H00 批准的入库卫生例外）。W1–W6 完成；W7/A01 待 H00 放行。安装器/签名 blocked-on-user（MSVC/NSIS/WiX/证书缺失）；真实模型执行未验证。前端使用项目内 npm（仅 `desktop/`），无需 MSVC。
 
 ## 1. 当前基线
 
 - 仓库：`D:\Downloads\24096\Documents\AAA_codex_code\Hive`
-- 代码基线：`a73ab91`（F08 合并后）；白板/编排文档提交另计，以 `git log -1` 为准。
+- 代码基线：`e515cd7`（F09 合并后）；白板/编排文档提交另计，以 `git log -1` 为准。
 - Rust workspace + HTTP/SSE + 极简 Web 控制台；SQLite schema V7（B01 已加 `agent_messages`），事件 schema V1，Handoff schema V1。
 - 远端 `origin=https://github.com/CommitByRyan/Hive.git`；`origin/main=38a7fa5`（0.1.2 已推送）。
-- main 领先 `origin/main` 77 个提交（截至 F08 合并；W0/W1/W2 实现、`docs/desktop/` 编排、PROTOCOL 收口、B05D/ADR、B06、B05、B04/B04H、F01–F08；白板记录提交另计），未 push。
+- main 领先 `origin/main` 83 个提交（截至 F09 合并与本次白板记录；W0/W1/W2 实现、`docs/desktop/` 编排、PROTOCOL 收口、B05D/ADR、B06、B05、B04/B04H、F01–F09），未 push。
 - 本机 Magpie 网关 `http://127.0.0.1:3425/v1`；`auto/*` 组 9 个模型，`workbuddy/*`/`workbuddy-ai/*`/`qoder-cn/*` 为固定路由备选。
 
 ## 2. 后端缺口（桌面必须补齐，不假设已有）
 
-1. ~~只有 `message.user` 被持久化~~ → B01 已补 V7 `agent_messages` + transcript（`f42e9b3`）；B05 已补生产写入与幂等路径（待审计合并）。
-2. ~~没有 token 级实时流~~ → B02 已补 ephemeral `agent.delta` SSE（`8bb339f`）；B05 已接 `delta_tx` 生产者（待审计合并）。
+1. ~~只有 `message.user` 被持久化~~ → B01 已补 V7 `agent_messages` + transcript（`f42e9b3`）；B05 已补生产写入与幂等路径（已合并 `6b3e28c..1fe4995`）。
+2. ~~没有 token 级实时流~~ → B02 已补 ephemeral `agent.delta` SSE（`8bb339f`）；B05 已接 `delta_tx` 生产者（已合并 `6b3e28c..1fe4995`）。
 3. ~~没有 `GET /api/models`~~ → B01 已暴露（含 pricing，不含 native_endpoints/modalities）。
 4. ~~没有 cancel/pause/resume/retry、approval 完整参数~~ → B02 已补（`8bb339f`）；worktree/diff/merge 待 B04。
 5. `origin_allowed` 只允许 loopback 的 `http/https`；Tauri WebView 的 `tauri://localhost`/`http://tauri.localhost` 会 403；无本地 token、无 `HIVE_PORT=0` ready 握手、无 sidecar 进程回收 → B03 处理前三项，sidecar 回收属 F01。
@@ -47,7 +47,7 @@ W0（F00 契约 + B01 transcript/模型目录）、W1（B02 + F01）、W2 后端
 | F06 | Review（diff/worktree/审批，已合并） | `desktop/src/views/review/` | `auto/glm-5.3` high | F02、F03、B04 | W5 done |
 | F07 | 模型/设置（已合并） | `desktop/src/views/settings/` | `auto/glm-5.3` max | F02、B01、B06 | W5 done |
 | F08 | Desktop 集成（已合并） | `desktop/src/main.tsx`、`desktop/src/app/**`、`styles.css`、`src-tauri/**`；真实 sidecar + 四页 | `auto/deepseek-v4-pro` xhigh | F01–F07、B03/B04/B05 | W6 done |
-| F09 | 打包/QA（已交付，待合并） | `desktop/scripts/**`、`desktop/package/**`、`docs/desktop/PACKAGING.md`；portable zip + launcher + SHA256 + 四页/键盘 QA | `auto/deepseek-v4.1-flash` high | F08 | W6 delivered |
+| F09 | 打包/QA（已合并） | `desktop/scripts/**`、`desktop/package/**`、`docs/desktop/PACKAGING.md`；portable zip + launcher + SHA256 + 四页/键盘 QA | `auto/deepseek-v4.1-flash` high | F08 | W6 done |
 | A01 | 独立审计 | 只读，`docs/desktop/audits/A01-*.md` | `auto/kimi-k3.1-pro` high（429 时备用 mimo/gemini） | F08、F09、B01–B05 | W7 |
 
 ## 4. 依赖图
@@ -102,10 +102,10 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | W3 | B04 done + B04H done | 均已合并；B04H 审计闭环完成（467 passed / 1 ignored） |
 | W4 | F04 + F05 | 均已合并 |
 | W5 | F06 + F07 均 done | 均已合并 |
-| W6 | F08 done → F09 delivered | F08 已合并；F09 已交付 `ef69aca`，独立验收通过，待 H00 合并 |
-| W7 | A01 | 只读审计；F09 交付后放行 |
+| W6 | F08 done → F09 done | F08 已合并；F09 已合并 `3ac12db`+`e515cd7`；W6 完成 |
+| W7 | A01 | 只读审计；待 H00 放行 |
 
-每轮最多 3 个写对话；W1 起按依赖合并结果逐个放行。H00 已批准 `desktop/` 内项目级 npm；未批准安装 MSVC 等系统工具。F01 已证明 GNU 工具链可构建并拉起壳。F08 已合并；F09 打包/QA 进行中，portable zip 可交付；安装器/签名 blocked-on-user（MSVC/NSIS/WiX/证书缺失）。
+每轮最多 3 个写对话；W1 起按依赖合并结果逐个放行。H00 已批准 `desktop/` 内项目级 npm；未批准安装 MSVC 等系统工具。F01 已证明 GNU 工具链可构建并拉起壳。F08、F09 均已合并；portable zip 可交付；安装器/签名 blocked-on-user（MSVC/NSIS/WiX/证书缺失）。W7/A01 待 H00 放行。
 
 ## 7. 模型路由
 
@@ -150,7 +150,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | F06 Review（W5） | `01a2159e-c7fe-79a3-a651-a092f0f4e4b1` | `auto/glm-5.3` high | `desktop/src/views/review/**`；worktree 列表/状态、diff、merge preview/apply、approval approve/reject；只 import design/data | `C:\Users\24096\.codex\worktrees\17d1\Hive`，分支 `codex/f06-review`，基线 `d499973` | done, merged `0ab3e9c`; 6 files/864 insertions; npm build exit 0; 未挂载 main.tsx |
 | F07 模型/设置（W5） | `01a2159e-e0ef-7a83-a6e8-cee9ba3e1f03` | `auto/glm-5.3` max | `desktop/src/views/settings/**`；模型目录/pricing/reasoning_levels、模型与 effort 选择、设置表单与校验；只 import design/data | `C:\Users\24096\.codex\worktrees\a8f9\Hive`，分支 `codex/f07-settings`，基线 `d499973` | done, merged `c1edff1`; 6 files/940 insertions; npm build exit 0; 未挂载 main.tsx |
 | F08 Desktop 集成（W6） | `01a22142-42b2-7b10-9939-421979f5c915` | `auto/deepseek-v4-pro` xhigh | `main.tsx`/`app/**`/`styles.css`/`src-tauri/**`；真实 sidecar 进程树 + base_url/token、Mission 列表/新建、四页接线、错误态；只读复用 design/data/views | `C:\Users\24096\.codex\worktrees\b55f\Hive`，分支 `codex/f08-integration`，基线 `1a7c537` | done, merged main `a641317`+`a73ab91`; worktree `a809594`; independent pass |
-| F09 桌面打包与 QA（W6） | `01a226a8-582c-7913-b392-c5327b35cd43` | `auto/deepseek-v4.1-flash` high | `desktop/scripts/**`、`desktop/package/**`、`docs/desktop/PACKAGING.md`；portable zip、launcher、SHA256、四页/键盘/错误态 QA；安装器/签名 blocked-on-user | `C:\Users\24096\.codex\worktrees\6042\Hive`，分支 `codex/f09-packaging`，基线 `a73ab91` | delivered `ef69aca`; independent QA pass; pending H00 merge |
+| F09 桌面打包与 QA（W6） | `01a226a8-582c-7913-b392-c5327b35cd43` | `auto/deepseek-v4.1-flash` high | `desktop/scripts/**`、`desktop/package/**`、`docs/desktop/PACKAGING.md`；portable zip、launcher、SHA256、四页/键盘/错误态 QA；安装器/签名 blocked-on-user | `C:\Users\24096\.codex\worktrees\6042\Hive`，分支 `codex/f09-packaging`，基线 `a73ab91` | done, merged main `3ac12db`+`e515cd7`; worktree `ef69aca`; independent QA pass |
 
 - B01 worktree：`C:\Users\24096\.codex\worktrees\dbfe\Hive`（detached HEAD，基线 `5efd2bd`）。
 - B02 worktree：`C:\Users\24096\.codex\worktrees\7492\Hive`（detached HEAD，基线 `67cf970`）。
@@ -168,7 +168,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 - F06 worktree：`C:\Users\24096\.codex\worktrees\17d1\Hive`（分支 `codex/f06-review`，基线 `d499973`，HEAD `a38ff71`，已合并）。
 - F07 worktree：`C:\Users\24096\.codex\worktrees\a8f9\Hive`（分支 `codex/f07-settings`，基线 `d499973`，HEAD `36db179`，已合并）。
 - F08 worktree：`C:\Users\24096\.codex\worktrees\b55f\Hive`（分支 `codex/f08-integration`，基线 `1a7c537`，HEAD `a809594`，已合并）。
-- F09 worktree：`C:\Users\24096\.codex\worktrees\6042\Hive`（分支 `codex/f09-packaging`，基线 `a73ab91`，HEAD `ef69aca`，已交付）。
+- F09 worktree：`C:\Users\24096\.codex\worktrees\6042\Hive`（分支 `codex/f09-packaging`，基线 `a73ab91`，HEAD `ef69aca`，已合并）。
 - W0 派发基线 commit：`5efd2bd`（docs/desktop 白板与编排手册）。
 - W0 合并后 main：`f42e9b3`；`scripts/verify.ps1` → `All checks passed`，362 passed / 1 ignored（hive-llm Magpie smoke）。
 - B02 合并后 main：`8bb339f`；`scripts/verify.ps1` → `All checks passed`，375 passed / 1 ignored。
@@ -179,7 +179,7 @@ B01+B02+B03+B06+B05+B04 ──> A01
 - B04 合并后 main：`8fc3be6`；worktree `1c6c2fa`；两轮独立审计后 `pass`（P0/P1=0）；`scripts/verify.ps1` → `All checks passed`，454 passed / 1 ignored（审计报告记 451）。
 - B04H 合并后 main：`b93b5f3`；worktree `92f47fb`；5 个提交按序 cherry-pick（`c5f176a`/`3e6e9c0`/`8590240`/`f61037b`/`92f47fb`）；独立复审 `pass`（P0/P1/P2=0、P3=1）；467 passed / 1 ignored；定向 `hive-server --test api` 57 passed、`hive-store` 89 passed。
 - F08 合并后 main：`a73ab91`（`a641317` feat + `a73ab91` fix）；worktree `a809594`；12 个 desktop 文件、2030 insertions；`npm run build` exit 0（76 modules）；GNU release 重建 exit 0；独立验收确认 4 个 `.hive-route-slot` 常驻、Settings 选择跨路由保留、token 不落 URL/localStorage/sessionStorage、关窗后 desktop 与 hive-server 均无残留。
-- F09 交付（未合并）：worktree `478c604` + `ef69aca`；portable zip `HiveDesktop-0.1.0-win-x64.zip` 7,008,715 B，SHA-256 `8aa6ec56ab61effcd9146943225fa883dd4461c035239365511dc20dfdd811ee`；独立验收 npm build exit 0、server/desktop release 重建 exit 0、`qa-portable.ps1` 正常两次 PASS、`-FailAfterLaunch` exit 1 且清理本次实例、既有实例未被误杀；zip 含 7 文件（desktop/server/WebView2Loader/launcher/README/INSTALL/SHA256SUMS），无 db/token/log；干净解压默认发现启动、live 200、无 token 401、四页/空态/Tab/409/缩放通过，关窗无残留。
+- F09 合并后 main：`3ac12db`（`478c604` feat）+ `e515cd7`（`ef69aca` fix，QA 清理）；worktree 基线 `a73ab91`；portable zip `C:\Users\24096\.codex\worktrees\6042\Hive\outputs\desktop\HiveDesktop-0.1.0-win-x64.zip` 7,008,715 B，SHA-256 `8aa6ec56ab61effcd9146943225fa883dd4461c035239365511dc20dfdd811ee`；独立验收 npm build exit 0、server/desktop release 重建 exit 0、`qa-portable.ps1` 正常两次 PASS（端口 5619/5638）、`-FailAfterLaunch` exit 1 且清理本次实例、既有实例未被误杀；zip 含 7 文件（desktop/server/WebView2Loader/launcher/README/INSTALL/SHA256SUMS），无 db/token/log/data；干净解压默认发现启动（端口 27502）、live 200、无 token 401、伪 token 401、UI 已连接、四页常驻/空态/Tab 焦点/409 错误码/900×650 与 1200×800 无横向溢出通过，关窗无残留；QA 在默认数据目录 `%LOCALAPPDATA%\HiveDesktop\data` 创建一条 QA Mission（未删除用户数据）。真实模型执行未验证；409 仅显示错误码未同时显示 HTTP 状态（P3）。
 - F01 合并后 main：`00a34e7`；worktree `c46d7ab`；`desktop/` 32 files / 7069 insertions；`npm run build` → exit 0（Vite 30 modules）；GNU `cargo build --release` → exit 0；release exe 真实拉起 `Hive Desktop` 窗口 Responding=True；无 `/api/health`、`/api/state` 调用；token 仅 `token_configured` 布尔。
 - F02 合并后 main：`cd8b902`；worktree `46d682d`；`desktop/src/design/` 17 files / 1325 insertions；`npm run build` → exit 0（tsc + Vite 30 modules）；`npx tsc --build` → exit 0；token 覆盖 Mission/Run/Node/Approval 契约枚举；preview 未挂载、未做视觉走查。
 - F03 合并后 main：`c95d884`；worktree `f159c2e`；`desktop/src/data/` 12 files + package/lock，3201 insertions；`npm run build` → exit 0；`vitest` → 30 passed / 1 skipped（5 files）；真实 server `HIVE_READY port=17999`：无 token 401、health 200 schema 7、state 200、models 200、transcript 200、SSE `mission.created seq=2`、delta 200 握手；无残留进程/临时目录。
@@ -232,8 +232,10 @@ B01+B02+B03+B06+B05+B04 ──> A01
 | F08 四页常驻会提前请求 Review worktrees | 页面启动即挂载，client 就绪时 Review 做一次 `/api/worktrees`，即使当前在 Thread；单次请求、无轮询 | 可接受；F09/A01 复核 |
 | F08 隐藏页仍随 store 重渲染 | 只切换 `hidden`，未做虚拟化；当前四页规模小 | 低风险；后续大列表再优化 |
 | F08 `desktop/src-tauri/Cargo.lock` 锁定 hyper 1.12.0 | 本机离线缓存无 1.13.0 crate；仅 desktop 子 workspace，主 workspace 未变 | 记录，不阻塞 |
-| F09 安装器/签名不可交付 | MSVC/Build Tools、NSIS/WiX、代码签名证书均缺失；Tauri `bundle.active=false` | blocked-on-user；本轮只交付 portable zip，不声称可安装 |
-| F09 打包提交含 `.gitignore` 追加 `/outputs/` | 超出 prompt 明列的 desktop/scripts、desktop/package、PACKAGING.md 范围；用途是阻止 zip 入库 | H00 合并时确认接受或要求移除 |
+| F09 安装器/签名不可交付 | MSVC/Build Tools、NSIS/WiX、代码签名证书均缺失；Tauri `bundle.active=false` | blocked-on-user；portable zip 已合入 main，不声称可安装 |
+| F09 打包提交含 `.gitignore` 追加 `/outputs/` | 超出 prompt 明列的 desktop/scripts、desktop/package、PACKAGING.md 范围；用途是阻止 zip 入库 | H00 已批准为例外，不移除 |
+| F09 真实模型执行未验证；409 仅显示错误码 | 默认数据目录为空，Settings 显示空态；终态 Mission 追加消息显示 `mission_not_accepting_messages`，未同时显示 HTTP 409（P3） | A01/后续 |
+| F09 QA 在默认数据目录留下一条 QA Mission | `%LOCALAPPDATA%\HiveDesktop\data`；未删除用户数据，用户可自行清理 | 记录，不阻塞 |
 
 ## 11. H00 裁决（2026-11-25，已生效）
 
