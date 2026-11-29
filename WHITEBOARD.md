@@ -9,7 +9,7 @@
 
 **Hive Desktop 集成门**
 
-目标：把已合并的 F01 Tauri 壳、F02 设计系统、F03 数据层、F04 Thread、F05 Plan、F06 Review、F07 Settings 接成可运行桌面；真实 sidecar、token/ready 握手、MissionSession 与四个视图的 controller 必须闭环。F08 已合入 main `a641317`+`a73ab91`，F09 portable 打包/QA 已合入 main `3ac12db`+`e515cd7`，A01 独立审计已合入 main `76593ff`（桌面白板 `9f2e0b7`）。A01 verdict `pass`，P0/P1=0；独立验收确认四页常驻、Settings 选择跨路由保留、token 不落 URL/storage、关窗无残留，portable QA 正常路径两次 PASS，故障注入下只清理本次实例、不误杀既有实例。当前 main `9f2e0b7`，Rust `scripts/verify.ps1` 上次为 `All checks passed`，467 passed / 1 ignored；P2=2（CSP null、B05 retry 边界）与 P3=7 待后续硬化。
+目标：把已合并的 F01 Tauri 壳、F02 设计系统、F03 数据层、F04 Thread、F05 Plan、F06 Review、F07 Settings 接成可运行桌面；真实 sidecar、token/ready 握手、MissionSession 与四个视图的 controller 必须闭环。F08 已合入 main `a641317`+`a73ab91`，F09 portable 打包/QA 已合入 main `3ac12db`+`e515cd7`，A01 独立审计已合入 main `76593ff`（桌面白板 `9f2e0b7`）。A01 verdict `pass`，P0/P1=0；独立验收确认四页常驻、Settings 选择跨路由保留、token 不落 URL/storage、关窗无残留，portable QA 正常路径两次 PASS，故障注入下只清理本次实例、不误杀既有实例。当前代码基线 `e515cd7`（A01 与白板/编排文档提交另计，HEAD 以 `git log -1` 为准），Rust `scripts/verify.ps1` 上次为 `All checks passed`，467 passed / 1 ignored；P2=2（CSP null、B05 retry 边界）与 P3=7 待后续硬化。
 
 状态：`done, pass（P2/P3 硬化 backlog 已登记）`
 
