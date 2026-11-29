@@ -9,7 +9,7 @@
 
 **Hive Desktop 集成门**
 
-目标：把已合并的 F01 Tauri 壳、F02 设计系统、F03 数据层、F04 Thread、F05 Plan、F06 Review、F07 Settings 接成可运行桌面；真实 sidecar、token/ready 握手、MissionSession 与四个视图的 controller 必须闭环。F08 已合入 main `a641317`+`a73ab91`，独立验收确认四页常驻、路由切换保留局部状态、token 不落存储、关窗无残留。当前 main `a73ab91`，Rust `scripts/verify.ps1` 上次为 `All checks passed`，467 passed / 1 ignored；F09 打包/QA active，A01 待 F09 后放行。
+目标：把已合并的 F01 Tauri 壳、F02 设计系统、F03 数据层、F04 Thread、F05 Plan、F06 Review、F07 Settings 接成可运行桌面；真实 sidecar、token/ready 握手、MissionSession 与四个视图的 controller 必须闭环。F08 已合入 main `a641317`+`a73ab91`，独立验收确认四页常驻、路由切换保留局部状态、token 不落存储、关窗无残留。当前 main `14149f2`（F08 + 白板登记），Rust `scripts/verify.ps1` 上次为 `All checks passed`，467 passed / 1 ignored；F09 打包/QA active，A01 待 F09 后放行。
 
 状态：`active`
 
