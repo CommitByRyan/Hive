@@ -25,8 +25,10 @@ export function WorkspaceLayout({
       style={{ "--hive-mode-accent": modeAccent[mode] } as React.CSSProperties}
     >
       <header className="hive-workspace-header">
-        <h1 className="hive-workspace-title">{title}</h1>
-        <p className="hive-workspace-description">{description}</p>
+        <div className="hive-workspace-heading">
+          <h1 className="hive-workspace-title">{title}</h1>
+          <p className="hive-workspace-description">{description}</p>
+        </div>
         {toolbar ? <div className="hive-workspace-toolbar">{toolbar}</div> : null}
       </header>
       <div className="hive-workspace-body">{children}</div>

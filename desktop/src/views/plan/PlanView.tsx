@@ -12,6 +12,7 @@ import {
   WorkspaceLayout,
   statusColor,
 } from "../../design";
+import { useI18n } from "../../i18n";
 import { planLayout } from "./layout";
 import { planStyles } from "./styles";
 import "./plan.css";
@@ -22,8 +23,8 @@ import type {
   PlanEventSummary,
   PlanNodeMeta,
   PlanStepMeta,
+  PlanViewStatus,
 } from "./types";
-import type { PlanViewStatus } from "./types";
 
 const RECENT_EVENT_LIMIT = 8;
 const INSPECTOR_EVENT_LIMIT = 12;
@@ -90,17 +91,18 @@ function formatTime(value: string): string {
   return date.toLocaleString();
 }
 
-function ActionError({ error }: { error: { code: string; message: string; status: number | null } | null }) {
+function ActionError({
+  error,
+}: {
+  error: { code: string; message: string; status: number | null } | null;
+}) {
+  const { t } = useI18n();
   if (!error) {
     return null;
   }
   return (
-    <output
-      className="hive-plan-action-error"
-      role="alert"
-      aria-live="assertive"
-    >
-      <span>控制操作失败</span>
+    <output className="hive-plan-action-error" role="alert" aria-live="assertive">
+      <span>{t("plan.actionErrorTitle")}</span>
       <span>
         {error.status ? `HTTP ${error.status} ` : ""}
         {error.code}: {error.message}
@@ -123,11 +125,13 @@ function MissionControls({
     task: (() => void | Promise<unknown>) | undefined,
   ) => void;
 }) {
+  const { t } = useI18n();
   const running = mission.state === "running";
   const paused = mission.state === "paused";
-  const active = mission.state === "queued" || mission.state === "planning" || running || paused;
+  const active =
+    mission.state === "queued" || mission.state === "planning" || running || paused;
   return (
-    <Toolbar label="Mission 控制操作">
+    <Toolbar label={t("plan.controlsAria")}>
       <Button
         variant="primary"
         onClick={() =>
@@ -139,7 +143,7 @@ function MissionControls({
         disabled={!running || !onControl}
         loading={pendingAction === "pauseMission"}
       >
-        暂停
+        {t("plan.pause")}
       </Button>
       <Button
         variant="primary"
@@ -152,7 +156,7 @@ function MissionControls({
         disabled={!paused || !onControl}
         loading={pendingAction === "resumeMission"}
       >
-        恢复
+        {t("plan.resume")}
       </Button>
       <Button
         variant="danger"
@@ -165,7 +169,7 @@ function MissionControls({
         disabled={!active || !onControl}
         loading={pendingAction === "cancelMission"}
       >
-        取消
+        {t("plan.cancel")}
       </Button>
     </Toolbar>
   );
@@ -180,28 +184,36 @@ function PlanNodeCard({
   selected: boolean;
   onSelect: () => void;
 }) {
+  const { t } = useI18n();
   const { node, meta } = layoutNode;
   const label = meta.title ?? node.id;
   return (
     <button
       type="button"
       className="hive-plan-node"
-      style={{
-        left: layoutNode.x,
-        top: layoutNode.y,
-        borderColor: statusColor.node[node.state],
-      }}
+      style={
+        {
+          left: layoutNode.x,
+          top: layoutNode.y,
+          "--hive-node-accent": statusColor.node[node.state],
+        } as React.CSSProperties
+      }
       onClick={onSelect}
       aria-pressed={selected}
-      aria-label={`${label}，状态 ${node.state}，第 ${node.attempt_no} 次尝试`}
+      aria-label={t("plan.nodeAria", {
+        label,
+        state: node.state,
+        attempt: node.attempt_no,
+      })}
     >
       <span className="hive-plan-node-title">{label}</span>
       <span className="hive-plan-node-state">
         <StatusDot color={statusColor.node[node.state]} label={node.state} />
-        <span>#{node.attempt_no}</span>
+        <span className="hive-plan-node-attempt">#{node.attempt_no}</span>
       </span>
       <span className="hive-plan-node-meta">
-        {[meta.role, meta.model, meta.effort].filter(Boolean).join(" · ") || "语义字段未提供"}
+        {[meta.role, meta.model, meta.effort].filter(Boolean).join(" · ") ||
+          t("plan.nodeMetaEmpty")}
       </span>
       {meta.objective ? (
         <span className="hive-plan-node-objective">{meta.objective}</span>
@@ -230,10 +242,17 @@ function Inspector({
     task: (() => void | Promise<unknown>) | undefined,
   ) => void;
 }) {
+  const { t } = useI18n();
   if (!node) {
     return (
-      <Panel title="节点详情" description="选择画布中的节点查看状态、依赖与最近事件。">
-        <EmptyState title="未选择节点" description="可用 Tab 聚焦节点，按 Enter 选择。" />
+      <Panel
+        title={t("plan.inspectorEmptyTitle")}
+        description={t("plan.inspectorEmptyDesc")}
+      >
+        <EmptyState
+          title={t("plan.inspectorNoneTitle")}
+          description={t("plan.inspectorNoneDesc")}
+        />
       </Panel>
     );
   }
@@ -242,50 +261,50 @@ function Inspector({
   const summaries = summarizeEvents(events, node.id, INSPECTOR_EVENT_LIMIT);
   return (
     <Panel
-      title={`节点：${meta?.title ?? node.id}`}
+      title={t("plan.inspectorNodeTitle", { label: meta?.title ?? node.id })}
       description={meta?.objective ?? undefined}
       actions={<StatusDot color={statusColor.node[node.state]} label={node.state} />}
     >
       <dl className="hive-plan-definition">
         <div>
-          <dt>Node ID</dt>
+          <dt>{t("plan.nodeIdLabel")}</dt>
           <dd>{node.id}</dd>
         </div>
         <div>
-          <dt>Run ID</dt>
+          <dt>{t("plan.runIdLabel")}</dt>
           <dd>{node.run_id}</dd>
         </div>
         <div>
-          <dt>当前 attempt</dt>
+          <dt>{t("plan.attemptLabel")}</dt>
           <dd>
             {node.attempt_no} / {1 + node.retry_budget}
           </dd>
         </div>
         {meta?.role ? (
           <div>
-            <dt>Role</dt>
+            <dt>{t("plan.roleLabel")}</dt>
             <dd>{meta.role}</dd>
           </div>
         ) : null}
         {meta?.model ? (
           <div>
-            <dt>Model</dt>
+            <dt>{t("plan.modelLabel")}</dt>
             <dd>{meta.model}</dd>
           </div>
         ) : null}
         {meta?.effort ? (
           <div>
-            <dt>Effort</dt>
+            <dt>{t("plan.effortLabel")}</dt>
             <dd>{meta.effort}</dd>
           </div>
         ) : null}
         <div>
-          <dt>依赖</dt>
-          <dd>{node.deps?.length ? node.deps.join(", ") : "无"}</dd>
+          <dt>{t("plan.depsLabel")}</dt>
+          <dd>{node.deps?.length ? node.deps.join(", ") : t("common.none")}</dd>
         </div>
       </dl>
 
-      <Toolbar label="Node 人工裁决">
+      <Toolbar label={t("plan.nodeToolbarAria")}>
         <Button
           variant="primary"
           onClick={() =>
@@ -294,7 +313,7 @@ function Inspector({
           disabled={node.state !== "needs_recovery" || !onControl}
           loading={pendingAction === "retryNode"}
         >
-          重试
+          {t("plan.retryNode")}
         </Button>
         <Button
           variant="danger"
@@ -304,7 +323,7 @@ function Inspector({
           disabled={node.state !== "needs_recovery" || !onControl}
           loading={pendingAction === "abortNode"}
         >
-          终止
+          {t("plan.abortNode")}
         </Button>
       </Toolbar>
 
@@ -314,14 +333,14 @@ function Inspector({
             <div key={approval.id} className="hive-plan-approval">
               <div>
                 <strong>{approval.tool_name}</strong>
-                <span>{formatTime(approval.expires_at)} 过期</span>
+                <span>{t("plan.approvalExpires", { time: formatTime(approval.expires_at) })}</span>
               </div>
               <span className="hive-plan-approval-preview">
                 {approval.arguments_preview
                   ? redactPreview(approval.arguments_preview)
-                  : "审批参数预览未提供"}
+                  : t("plan.approvalPreviewEmpty")}
               </span>
-              <Toolbar label={`审批操作 ${approval.id}`}>
+              <Toolbar label={t("approval.toolbarAria", { id: approval.id })}>
                 <Button
                   variant="primary"
                   onClick={() =>
@@ -337,7 +356,7 @@ function Inspector({
                   }
                   loading={pendingAction === "approveApproval"}
                 >
-                  批准
+                  {t("common.approve")}
                 </Button>
                 <Button
                   variant="danger"
@@ -354,7 +373,7 @@ function Inspector({
                   }
                   loading={pendingAction === "rejectApproval"}
                 >
-                  拒绝
+                  {t("common.reject")}
                 </Button>
               </Toolbar>
             </div>
@@ -363,7 +382,7 @@ function Inspector({
       ) : null}
 
       <div>
-        <h4 className="hive-plan-section-title">最近事件</h4>
+        <h4 className="hive-plan-section-title">{t("plan.recentEventsTitle")}</h4>
         {summaries.length ? (
           <List
             items={summaries.map((event) => ({
@@ -373,7 +392,7 @@ function Inspector({
             }))}
           />
         ) : (
-          <p className="hive-plan-muted">暂无节点事件。</p>
+          <p className="hive-plan-muted">{t("plan.noNodeEvents")}</p>
         )}
       </div>
     </Panel>
@@ -405,6 +424,7 @@ export function PlanView({
   onControl?: PlanControl;
   onSelectNode?: (nodeId: string | null) => void;
 }) {
+  const { t } = useI18n();
   const classes = planStyles();
   const [selectedNodeId, setSelectedNodeId] = React.useState<string | null>(null);
   const [localError, setLocalError] = React.useState<PlanErrorView | null>(null);
@@ -457,8 +477,8 @@ export function PlanView({
     <div className={classes.root}>
       <WorkspaceLayout
         mode="plan"
-        title={mission?.title ?? "DAG / Plan"}
-        description={mission?.goal ?? "Mission 计划视图"}
+        title={mission?.title ?? t("plan.defaultTitle")}
+        description={mission?.goal ?? t("plan.defaultDesc")}
         toolbar={
           mission ? (
             <div className="hive-plan-toolbar-wrap">
@@ -479,26 +499,30 @@ export function PlanView({
       >
         <ActionError error={localError ?? error} />
         {status === "loading" ? (
-          <EmptyState title="正在加载 Plan" description="正在获取 Mission、节点与事件快照。" />
+          <EmptyState title={t("plan.loadingTitle")} description={t("plan.loadingDesc")} />
         ) : null}
         {status === "error" && !mission ? (
-          <EmptyState title="Plan 加载失败" description="请稍后重试；错误信息会在下方保留。" />
+          <EmptyState title={t("plan.errorTitle")} description={t("plan.errorDesc")} />
         ) : null}
         {status !== "loading" && !mission ? (
-          <EmptyState title="暂无 Mission" description="创建或选择 Mission 后将在这里展示 DAG。" />
+          <EmptyState title={t("plan.noMissionTitle")} description={t("plan.noMissionDesc")} />
         ) : null}
 
         {mission ? (
           <div className="hive-plan-content">
             <Panel
-              title="执行 DAG"
-              description={`${nodes.length} 个节点 / ${layout.edges.length} 条边 / ${runs.length} 个 Run`}
+              title={t("plan.dagTitle")}
+              description={t("plan.dagStats", {
+                nodes: nodes.length,
+                edges: layout.edges.length,
+                runs: runs.length,
+              })}
               actions={
                 <div className="hive-plan-layout-info">
                   <Badge tone={layout.issues.length ? "warning" : "info"}>
-                    分层布局
+                    {t("plan.layeredBadge")}
                   </Badge>
-                  <span>滚动查看</span>
+                  <span>{t("plan.scrollHint")}</span>
                 </div>
               }
             >
@@ -514,7 +538,7 @@ export function PlanView({
                   <div
                     className="hive-plan-canvas"
                     role="group"
-                    aria-label="DAG 画布"
+                    aria-label={t("plan.canvasAria")}
                     tabIndex={0}
                   >
                     <svg
@@ -556,8 +580,8 @@ export function PlanView({
                 </>
               ) : (
                 <EmptyState
-                  title="Plan 尚未生成"
-                  description="Mission 已存在，但当前快照没有节点。等待 planner 事件或刷新快照。"
+                  title={t("plan.emptyNodesTitle")}
+                  description={t("plan.emptyNodesDesc")}
                 />
               )}
             </Panel>
@@ -575,7 +599,7 @@ export function PlanView({
         ) : null}
 
         {mission ? (
-          <Panel title="最近事件" description="按 seq 倒序展示最近事件摘要。">
+          <Panel title={t("plan.recentEventsTitle")} description={t("plan.recentEventsDesc")}>
             {recentEvents.length ? (
               <List
                 items={recentEvents.map((event) => ({
@@ -585,7 +609,7 @@ export function PlanView({
                 }))}
               />
             ) : (
-              <EmptyState title="暂无事件" description="事件流建立后将实时补充摘要。" />
+              <EmptyState title={t("plan.noEventsTitle")} description={t("plan.noEventsDesc")} />
             )}
           </Panel>
         ) : null}

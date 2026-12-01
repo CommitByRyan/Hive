@@ -1,15 +1,18 @@
 .hive-thread-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
-  gap: 16px;
-  min-height: 100%;
+  gap: var(--hive-space-4);
+  min-height: 0;
+  height: 100%;
 }
 
 .hive-thread-scroll {
   overflow-y: auto;
-  max-height: calc(100vh - 220px);
-  min-height: 320px;
-  padding-right: 12px;
+  min-height: 220px;
+  padding: var(--hive-space-3);
+  border: 1px solid var(--hive-color-border);
+  border-radius: var(--hive-radius-md);
+  background: var(--hive-color-surface-muted);
   outline: none;
 }
 
@@ -21,7 +24,7 @@
 .hive-thread-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--hive-space-3);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -29,98 +32,148 @@
 
 .hive-thread-user,
 .hive-thread-assistant {
-  border-left: 2px solid var(--hive-color-neutral-muted);
-  padding-left: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--hive-space-1);
+  padding: var(--hive-space-3);
+  border-radius: var(--hive-radius-md);
+  border: 1px solid var(--hive-color-border);
+  border-left: 3px solid var(--hive-color-border-strong);
+  background: var(--hive-color-surface);
+  box-shadow: var(--hive-shadow-inset);
 }
 
 .hive-thread-assistant {
   border-left-color: var(--hive-color-thread);
+  background: var(--hive-color-surface-raised);
 }
 
 .hive-thread-turn-header,
-.hive-thread-tool,
-.hive-thread-user {
+.hive-thread-tool {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.hive-thread-user,
-.hive-thread-assistant {
-  flex-direction: column;
-  align-items: stretch;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--hive-space-2);
 }
 
 .hive-thread-user > p,
 .hive-thread-text,
 .hive-thread-tool-summary {
-  margin: 4px 0 0;
-  font-size: var(--hive-font-size-sm, 13px);
-  line-height: 1.55;
+  margin: var(--hive-space-1) 0 0;
+  font-size: var(--hive-font-size-md);
+  line-height: var(--hive-line-height-relaxed);
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .hive-thread-role {
-  font-family: ui-monospace, monospace;
-  font-size: var(--hive-font-size-xs, 11px);
-  color: var(--hive-color-muted);
+  font-family: var(--hive-font-mono);
+  font-size: 11px;
+  font-weight: var(--hive-font-weight-semibold);
+  color: var(--hive-color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.hive-thread-assistant .hive-thread-role {
+  color: var(--hive-color-thread);
 }
 
 .hive-thread-model {
-  font-size: var(--hive-font-size-xs, 11px);
-  color: var(--hive-color-muted);
+  font-family: var(--hive-font-mono);
+  font-size: 11px;
+  color: var(--hive-color-text-muted);
 }
 
-.hive-thread-user time,
 .hive-thread-turn-header time {
   margin-left: auto;
-  font-size: var(--hive-font-size-xs, 11px);
-  color: var(--hive-color-muted);
+  font-family: var(--hive-font-mono);
+  font-size: 11px;
+  color: var(--hive-color-text-subtle);
 }
 
 .hive-thread-tools {
   display: grid;
-  gap: 6px;
-  margin: 8px 0 0;
-  padding: 0;
+  gap: var(--hive-space-2);
+  margin: var(--hive-space-2) 0 0;
+  padding: var(--hive-space-2) 0 0;
+  border-top: 1px solid var(--hive-color-border);
   list-style: none;
 }
 
 .hive-thread-tool {
-  flex-wrap: wrap;
   min-height: 24px;
+  padding: var(--hive-space-1) var(--hive-space-2);
+  border-radius: var(--hive-radius-sm);
+  background: var(--hive-color-surface-code);
+  border: 1px solid var(--hive-color-border);
+}
+
+.hive-thread-tool-status {
+  font-family: var(--hive-font-mono);
+  font-size: 11px;
+  color: var(--hive-color-text-muted);
+}
+
+.hive-thread-tool-summary {
+  margin: 0;
+  font-family: var(--hive-font-mono);
+  font-size: var(--hive-font-size-xs);
+  color: var(--hive-color-text-code);
 }
 
 .hive-thread-side {
   display: grid;
-  gap: 12px;
+  gap: var(--hive-space-3);
   align-content: start;
 }
 
 .hive-thread-meta {
   margin: 0;
   display: grid;
-  gap: 8px;
+  gap: var(--hive-space-2);
+  font-size: var(--hive-font-size-sm);
 }
 
-.hive-thread-meta > div,
-.hive-thread-error {
+.hive-thread-meta > div {
   display: flex;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--hive-space-3);
+}
+
+.hive-thread-meta dt {
+  color: var(--hive-color-text-muted);
+}
+
+.hive-thread-meta dd {
+  margin: 0;
+  font-weight: var(--hive-font-weight-medium);
+}
+
+.hive-thread-muted {
+  margin: 0;
+  color: var(--hive-color-text-muted);
+  font-size: var(--hive-font-size-sm);
 }
 
 .hive-thread-error {
+  display: flex;
   align-items: center;
-  color: var(--hive-color-danger);
+  justify-content: space-between;
+  gap: var(--hive-space-3);
+  padding: var(--hive-space-2) var(--hive-space-3);
   border-left: 2px solid var(--hive-color-danger);
-  padding-left: 8px;
+  border-radius: var(--hive-radius-sm);
+  background: var(--hive-shadow-danger);
+  color: var(--hive-color-danger);
+  font-size: var(--hive-font-size-sm);
 }
 
 .hive-thread-more {
   display: flex;
   justify-content: center;
-  padding: 16px 0 8px;
+  padding: var(--hive-space-3) 0 var(--hive-space-1);
 }
 
 .hive-thread-caret {
@@ -128,6 +181,7 @@
   width: 7px;
   height: 15px;
   margin-left: 3px;
+  vertical-align: text-bottom;
   background: var(--hive-color-thread);
   animation: hive-thread-blink 1s steps(2) infinite;
 }
@@ -144,12 +198,8 @@
   }
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1120px) {
   .hive-thread-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .hive-thread-scroll {
-    max-height: none;
+    grid-template-columns: minmax(0, 1fr);
   }
 }

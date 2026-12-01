@@ -130,12 +130,13 @@ export const statusColor = {
   approval: approvalStatusColor,
 } as const;
 
-export type DesignMode = "thread" | "plan" | "review";
+export type DesignMode = "thread" | "plan" | "review" | "settings";
 
 export const modeAccent = {
   thread: "var(--hive-color-thread)",
   plan: "var(--hive-color-plan)",
   review: "var(--hive-color-review)",
+  settings: "var(--hive-color-settings)",
 } as const satisfies Record<DesignMode, string>;
 
 export const semanticColor = {

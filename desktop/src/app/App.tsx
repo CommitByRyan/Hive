@@ -1,6 +1,7 @@
 import React from "react";
 import type { Mission } from "../data";
 import { AppShell, Badge, Button, Panel, Sidebar, StatusDot } from "../design";
+import { useI18n } from "../i18n";
 import { PlanPage, ReviewPage, SettingsPage, ThreadPage } from "./pages";
 import { navigate, routeHref, useRoute, type Route } from "./router";
 import type { DesktopController } from "./useDesktop";
@@ -8,16 +9,17 @@ import { useDesktop } from "./useDesktop";
 
 const ROUTES: Route[] = ["thread", "plan", "review", "settings"];
 
-const ROUTE_LABELS: Record<Route, string> = {
-  thread: "Thread",
-  plan: "Plan",
-  review: "Review",
-  settings: "Settings",
+const ROUTE_KEYS: Record<Route, "nav.thread" | "nav.plan" | "nav.review" | "nav.settings"> = {
+  thread: "nav.thread",
+  plan: "nav.plan",
+  review: "nav.review",
+  settings: "nav.settings",
 };
 
 export function App() {
   const desktop = useDesktop();
   const route = useRoute();
+  const { t } = useI18n();
 
   return (
     <AppShell
@@ -25,15 +27,17 @@ export function App() {
       sidebar={<AppSidebar desktop={desktop} route={route} />}
     >
       {desktop.bootError ? (
-        <Panel title="Hive sidecar 未就绪" description="错误可操作，不会白屏。">
+        <Panel title={t("sidecar.errorTitle")} description={t("sidecar.errorDesc")}>
           <p className="hive-app-error" role="alert">
             {desktop.bootError}
           </p>
-          <p className="hive-app-muted">
-            请确认 `HIVE_SERVER_EXE` 指向已构建的 `hive-server.exe`，或把它放在桌面程序同目录后重试。
-          </p>
-          <Button variant="primary" onClick={() => void desktop.boot()} loading={desktop.bootState === "starting"}>
-            重试启动
+          <p className="hive-app-muted">{t("sidecar.errorHint")}</p>
+          <Button
+            variant="primary"
+            onClick={() => void desktop.boot()}
+            loading={desktop.bootState === "starting"}
+          >
+            {t("sidecar.retryBoot")}
           </Button>
         </Panel>
       ) : null}
@@ -82,7 +86,52 @@ function RouteSlot({
   );
 }
 
+function HiveBrandMark() {
+  return (
+    <span className="hive-brand-mark" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+        <path
+          d="M8 1.5L13.6 4.75V11.25L8 14.5L2.4 11.25V4.75L8 1.5Z"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M8 5L10.6 6.5V9.5L8 11L5.4 9.5V6.5L8 5Z"
+          fill="currentColor"
+          fillOpacity="0.85"
+        />
+      </svg>
+    </span>
+  );
+}
+
+function LanguageSwitch() {
+  const { lang, setLang, t } = useI18n();
+  return (
+    <div className="hive-lang-switch" role="group" aria-label={t("lang.switchAria")}>
+      <button
+        type="button"
+        className="hive-lang-option"
+        aria-pressed={lang === "zh-CN"}
+        onClick={() => setLang("zh-CN")}
+      >
+        {t("lang.zhLabel")}
+      </button>
+      <button
+        type="button"
+        className="hive-lang-option"
+        aria-pressed={lang === "en-US"}
+        onClick={() => setLang("en-US")}
+      >
+        {t("lang.enLabel")}
+      </button>
+    </div>
+  );
+}
+
 function AppHeader({ desktop }: { desktop: DesktopController }) {
+  const { t } = useI18n();
   const color =
     desktop.bootState === "error"
       ? "var(--hive-color-danger)"
@@ -93,24 +142,32 @@ function AppHeader({ desktop }: { desktop: DesktopController }) {
           : "var(--hive-color-neutral)";
   const label =
     desktop.bootState === "error"
-      ? "sidecar 错误"
+      ? t("sidecar.statusError")
       : desktop.client
-        ? `已连接 ${desktop.sidecar?.base_url ?? ""}`
+        ? t("sidecar.statusConnected", { url: desktop.sidecar?.base_url ?? "" })
         : desktop.bootState === "starting"
-          ? "正在启动 sidecar…"
-          : "未连接";
+          ? t("sidecar.statusStarting")
+          : t("sidecar.statusDisconnected");
 
   return (
     <div className="hive-app-header">
       <div className="hive-app-brand">
-        <strong>Hive Desktop</strong>
-        <span className="hive-app-subtitle">Mission 操作台</span>
+        <HiveBrandMark />
+        <strong>{t("app.title")}</strong>
+        <span className="hive-app-subtitle">{t("app.subtitle")}</span>
       </div>
       <div className="hive-app-header-status">
+        <LanguageSwitch />
         <StatusDot color={color} label={label} />
-        {desktop.sidecar?.token_configured ? <Badge tone="success">token</Badge> : null}
-        <Button variant="secondary" onClick={() => void desktop.boot()} loading={desktop.bootState === "starting"}>
-          {desktop.client ? "重连" : "启动"}
+        {desktop.sidecar?.token_configured ? (
+          <Badge tone="success">{t("sidecar.tokenBadge")}</Badge>
+        ) : null}
+        <Button
+          variant="secondary"
+          onClick={() => void desktop.boot()}
+          loading={desktop.bootState === "starting"}
+        >
+          {desktop.client ? t("sidecar.reconnect") : t("sidecar.start")}
         </Button>
       </div>
     </div>
@@ -118,27 +175,29 @@ function AppHeader({ desktop }: { desktop: DesktopController }) {
 }
 
 function AppSidebar({ desktop, route }: { desktop: DesktopController; route: Route }) {
+  const { t } = useI18n();
+
   return (
     <div className="hive-app-nav">
       <Sidebar
-        title="模式"
+        title={t("app.navTitle")}
         items={ROUTES.map((item) => ({
           id: item,
           href: routeHref(item),
-          label: ROUTE_LABELS[item],
+          label: t(ROUTE_KEYS[item]),
           current: route === item,
         }))}
       />
 
       <section className="hive-app-section">
         <div className="hive-app-section-header">
-          <h2 className="hive-sidebar-title">Missions</h2>
+          <h2 className="hive-sidebar-title">{t("missions.title")}</h2>
           <Button
             variant="ghost"
             onClick={() => void desktop.refreshMissions()}
             disabled={!desktop.client}
           >
-            刷新
+            {t("missions.refresh")}
           </Button>
         </div>
         {desktop.missionsError ? (
@@ -166,7 +225,9 @@ function AppSidebar({ desktop, route }: { desktop: DesktopController; route: Rou
             ))}
           </ul>
         ) : (
-          <p className="hive-app-muted">{desktop.client ? "暂无 Mission" : "等待 sidecar 连接"}</p>
+          <p className="hive-app-muted">
+            {desktop.client ? t("missions.emptyConnected") : t("missions.emptyWaiting")}
+          </p>
         )}
         <MissionComposer
           onCreate={desktop.createMission}
@@ -177,22 +238,26 @@ function AppSidebar({ desktop, route }: { desktop: DesktopController; route: Rou
 
       {desktop.sidecar ? (
         <section className="hive-app-section">
-          <h2 className="hive-sidebar-title">Sidecar</h2>
+          <h2 className="hive-sidebar-title">{t("sidecar.sectionTitle")}</h2>
           <dl className="hive-app-meta">
             <div>
-              <dt>base_url</dt>
+              <dt>{t("sidecar.metaBaseUrl")}</dt>
               <dd>{desktop.sidecar.base_url ?? "—"}</dd>
             </div>
             <div>
-              <dt>port</dt>
+              <dt>{t("sidecar.metaPort")}</dt>
               <dd>{desktop.sidecar.port ?? "—"}</dd>
             </div>
             <div>
-              <dt>token</dt>
-              <dd>{desktop.sidecar.token_configured ? "已配置" : "未配置"}</dd>
+              <dt>{t("sidecar.metaToken")}</dt>
+              <dd>
+                {desktop.sidecar.token_configured
+                  ? t("sidecar.tokenConfigured")
+                  : t("sidecar.tokenUnconfigured")}
+              </dd>
             </div>
             <div>
-              <dt>data</dt>
+              <dt>{t("sidecar.metaDataDir")}</dt>
               <dd title={desktop.sidecar.data_dir ?? ""}>{desktop.sidecar.data_dir ?? "—"}</dd>
             </div>
           </dl>
@@ -225,6 +290,7 @@ function MissionComposer({
   pending: boolean;
   disabled: boolean;
 }) {
+  const { t } = useI18n();
   const [open, setOpen] = React.useState(false);
   const [goal, setGoal] = React.useState("");
   const [title, setTitle] = React.useState("");
@@ -237,7 +303,7 @@ function MissionComposer({
         onClick={() => setOpen(true)}
         disabled={disabled}
       >
-        新建 Mission
+        {t("missions.create")}
       </Button>
     );
   }
@@ -260,22 +326,22 @@ function MissionComposer({
       <input
         value={title}
         onChange={(event) => setTitle(event.target.value)}
-        placeholder="标题（可选）"
+        placeholder={t("missions.titlePlaceholder")}
         disabled={pending}
       />
       <textarea
         value={goal}
         onChange={(event) => setGoal(event.target.value)}
         rows={4}
-        placeholder="Goal（必填，≤16 KiB）"
+        placeholder={t("missions.goalPlaceholder")}
         disabled={pending}
       />
       <div className="hive-mission-form-actions">
         <Button type="submit" variant="primary" loading={pending} disabled={!goal.trim()}>
-          创建
+          {t("missions.submitCreate")}
         </Button>
         <Button type="button" variant="ghost" onClick={() => setOpen(false)} disabled={pending}>
-          取消
+          {t("missions.cancelCreate")}
         </Button>
       </div>
     </form>

@@ -1,4 +1,5 @@
 import React from "react";
+import { useI18n } from "../i18n";
 import { Badge } from "./Badge";
 import { Button } from "./Button";
 import { Panel } from "./Panel";
@@ -26,38 +27,43 @@ export function ApprovalCard({
   onReject,
   disabled = false,
 }: ApprovalCardProps) {
+  const { t } = useI18n();
   return (
     <Panel
-      title={`审批：${toolName}`}
-      description={`请求 ${id}`}
+      title={t("approval.title", { tool: toolName })}
+      description={t("approval.requestDesc", { id })}
       actions={<Badge tone={state === "pending" ? "warning" : "neutral"}>{state}</Badge>}
     >
       <dl className="hive-approval-meta">
         <div>
-          <dt>创建时间</dt>
+          <dt>{t("approval.createdAt")}</dt>
           <dd>{createdAt}</dd>
         </div>
         <div>
-          <dt>过期时间</dt>
+          <dt>{t("approval.expiresAt")}</dt>
           <dd>{expiresAt}</dd>
         </div>
         {requestedBy ? (
           <div>
-            <dt>发起方</dt>
+            <dt>{t("approval.requestedBy")}</dt>
             <dd>{requestedBy}</dd>
           </div>
         ) : null}
       </dl>
       {onApprove || onReject ? (
-        <div className="hive-toolbar" role="toolbar" aria-label={`审批操作 ${id}`}>
+        <div
+          className="hive-toolbar"
+          role="toolbar"
+          aria-label={t("approval.toolbarAria", { id })}
+        >
           {onApprove ? (
             <Button variant="primary" onClick={onApprove} disabled={disabled}>
-              批准
+              {t("common.approve")}
             </Button>
           ) : null}
           {onReject ? (
             <Button variant="danger" onClick={onReject} disabled={disabled}>
-              拒绝
+              {t("common.reject")}
             </Button>
           ) : null}
         </div>

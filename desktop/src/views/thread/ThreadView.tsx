@@ -18,10 +18,10 @@ import {
   statusColor,
 } from "../../design";
 import "../../design/design.css";
+import { useI18n } from "../../i18n";
 import {
   buildTimelineItems,
   missionApprovals,
-  threadStatusLabel,
   toolDisplays,
   type ThreadState,
   type TimelineItem,
@@ -64,6 +64,7 @@ export function ThreadView({
   loadingOlder,
   actions,
 }: ThreadViewProps) {
+  const { t } = useI18n();
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const bottomRef = React.useRef<HTMLDivElement | null>(null);
   const lastItemKeyRef = React.useRef<string | null>(null);
@@ -110,15 +111,24 @@ export function ThreadView({
     bottomRef.current?.scrollIntoView({ block: "end" });
   }, [follow, lastKey]);
 
-  const stateLabel = threadStatusLabel({ mission, status, connection, error });
+  const stateLabel =
+    status === "error" || error
+      ? t("thread.statusError")
+      : connection === "connecting"
+        ? t("thread.statusConnecting")
+        : connection === "open"
+          ? t("thread.statusOpen")
+          : connection === "reconnecting"
+            ? t("thread.statusReconnecting")
+            : t("thread.statusDisconnected");
 
   return (
     <WorkspaceLayout
       mode="thread"
-      title={mission?.title ?? "Mission 时间线"}
-      description={mission?.goal ?? "等待 Mission 数据"}
+      title={mission?.title ?? t("thread.defaultTitle")}
+      description={mission?.goal ?? t("thread.defaultDesc")}
       toolbar={
-        <Toolbar label="Mission 时间线操作">
+        <Toolbar label={t("thread.toolbarAria")}>
           <StatusDot
             color={
               error || status === "error"
@@ -132,7 +142,7 @@ export function ThreadView({
           {mission ? (
             <StatusDot color={statusColor.mission[mission.state]} label={mission.state} />
           ) : null}
-          <Button onClick={actions.refresh}>刷新</Button>
+          <Button onClick={actions.refresh}>{t("common.refresh")}</Button>
         </Toolbar>
       }
     >
@@ -142,25 +152,22 @@ export function ThreadView({
           className="hive-thread-scroll"
           tabIndex={0}
           role="region"
-          aria-label="对话记录"
+          aria-label={t("thread.regionAria")}
           onScroll={onScroll}
         >
           {status === "loading" && !transcript ? (
             <p role="status" className="hive-thread-muted">
-              正在加载 Mission 时间线…
+              {t("thread.loading")}
             </p>
           ) : null}
           {error ? (
             <p role="alert" className="hive-thread-error">
-              {error.message}
-              <Button onClick={actions.refresh}>重试</Button>
+              <span>{error.message}</span>
+              <Button onClick={actions.refresh}>{t("common.retry")}</Button>
             </p>
           ) : null}
           {!error && !items.length && status !== "loading" ? (
-            <EmptyState
-              title="暂无对话"
-              description="Mission 尚无用户消息或 assistant turn。"
-            />
+            <EmptyState title={t("thread.emptyTitle")} description={t("thread.emptyDesc")} />
           ) : null}
           <ol className="hive-thread-list">
             {items.map((item) => (
@@ -174,26 +181,26 @@ export function ThreadView({
           {hasMore ? (
             <div className="hive-thread-more">
               <Button onClick={actions.loadMore} loading={loadingOlder}>
-                加载更早 turn
+                {t("thread.loadMore")}
               </Button>
             </div>
           ) : null}
           <div ref={bottomRef} aria-hidden="true" />
         </div>
-        <aside className="hive-thread-side" aria-label="审批与状态">
-          <Panel title="实时状态" description="delta 与 transcript 重拉状态">
+        <aside className="hive-thread-side" aria-label={t("thread.sideAria")}>
+          <Panel title={t("thread.liveTitle")} description={t("thread.liveDesc")}>
             <dl className="hive-thread-meta">
               <div>
-                <dt>连接</dt>
+                <dt>{t("thread.connLabel")}</dt>
                 <dd>{stateLabel}</dd>
               </div>
               <div>
-                <dt>Turn 数</dt>
+                <dt>{t("thread.turnCountLabel")}</dt>
                 <dd>{transcript?.turns.length ?? 0}</dd>
               </div>
               <div>
-                <dt>分页</dt>
-                <dd>{hasMore ? "还有更早 turn" : "已到底"}</dd>
+                <dt>{t("thread.pagingLabel")}</dt>
+                <dd>{hasMore ? t("thread.pagingHasMore") : t("thread.pagingAtEnd")}</dd>
               </div>
             </dl>
           </Panel>
@@ -213,8 +220,11 @@ export function ThreadView({
               />
             ))
           ) : (
-            <Panel title="审批" description="当前 Mission 暂无审批请求">
-              <p className="hive-thread-muted">无</p>
+            <Panel
+              title={t("thread.approvalPanelTitle")}
+              description={t("thread.approvalPanelDesc")}
+            >
+              <p className="hive-thread-muted">{t("common.none")}</p>
             </Panel>
           )}
         </aside>
@@ -230,12 +240,15 @@ function TimelineRow({
   item: TimelineItem;
   frames: AgentDelta[] | undefined;
 }) {
+  const { t } = useI18n();
   if (item.kind === "user") {
     return (
       <li className="hive-thread-user">
-        <span className="hive-thread-role">user</span>
+        <header className="hive-thread-turn-header">
+          <span className="hive-thread-role">{t("thread.roleUser")}</span>
+          <time dateTime={item.message.created_at}>{item.message.created_at}</time>
+        </header>
         <p>{item.message.content}</p>
-        <time dateTime={item.message.created_at}>{item.message.created_at}</time>
       </li>
     );
   }
@@ -251,6 +264,7 @@ function AssistantTurn({
   ephemeralText: string | null;
   frames: AgentDelta[] | undefined;
 }) {
+  const { t } = useI18n();
   const text =
     ephemeralText ??
     turn.messages.find((message) => message.kind === "text")?.content ??
@@ -263,7 +277,7 @@ function AssistantTurn({
   return (
     <li className="hive-thread-assistant">
       <header className="hive-thread-turn-header">
-        <span className="hive-thread-role">assistant</span>
+        <span className="hive-thread-role">{t("thread.roleAssistant")}</span>
         <span className="hive-thread-model">{turn.model}</span>
         <Badge
           tone={
@@ -288,27 +302,25 @@ function AssistantTurn({
           ) : null}
         </p>
       ) : (
-        <p className="hive-thread-muted">等待 assistant 输出…</p>
+        <p className="hive-thread-muted">{t("thread.waitingOutput")}</p>
       )}
       {tools.length ? (
-        <ul className="hive-thread-tools" aria-label="工具调用">
+        <ul className="hive-thread-tools" aria-label={t("thread.toolsAria")}>
           {tools.map((tool) => (
             <li key={tool.id} className="hive-thread-tool">
-              <Badge
-                tone={tool.status === "running" ? "busy" : "info"}
-              >
-                {tool.name}
-              </Badge>
-              <span>{tool.status}</span>
-              <span className="hive-thread-tool-summary">{tool.summary}</span>
-              {tool.truncated ? <Badge tone="warning">truncated</Badge> : null}
+              <Badge tone={tool.status === "running" ? "busy" : "info"}>{tool.name}</Badge>
+              <span className="hive-thread-tool-status">{tool.status}</span>
+              <span className="hive-thread-tool-summary">
+                {tool.summary === "参数已脱敏" ? t("thread.toolRedacted") : tool.summary}
+              </span>
+              {tool.truncated ? <Badge tone="warning">{t("thread.truncated")}</Badge> : null}
             </li>
           ))}
         </ul>
       ) : null}
       {streamError ? (
         <p role="alert" className="hive-thread-error">
-          {streamError.message ?? "实时流错误"}
+          {streamError.message ?? t("thread.streamError")}
         </p>
       ) : null}
     </li>

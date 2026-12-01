@@ -1,17 +1,23 @@
 import React from "react";
 import { type ModelCapability } from "../../data";
 import { describeActionError } from "../../data/errors";
-import { Badge, Button, EmptyState, Panel, Toolbar } from "../../design";
-import {
-  findModel,
-  formatTokenCount,
-  groupModels,
-  validateBaseUrl,
-} from "./catalog";
+import { Badge, Button, EmptyState, Panel, Toolbar, WorkspaceLayout } from "../../design";
+import { useI18n, type TranslationKey } from "../../i18n";
+import { findModel, groupModels } from "./catalog";
 import type { SettingsSaveRequest, SettingsViewProps } from "./types";
 import "./settings.css";
 
 const DEFAULT_MODEL_PREFIX = "auto/";
+
+const GROUP_I18N: Record<string, { label: TranslationKey; desc: TranslationKey }> = {
+  auto: { label: "settings.groupAutoLabel", desc: "settings.groupAutoDesc" },
+  workbuddy: { label: "settings.groupWorkbuddyLabel", desc: "settings.groupWorkbuddyDesc" },
+  "workbuddy-ai": {
+    label: "settings.groupWorkbuddyAiLabel",
+    desc: "settings.groupWorkbuddyAiDesc",
+  },
+  "qoder-cn": { label: "settings.groupQoderCnLabel", desc: "settings.groupQoderCnDesc" },
+};
 
 function redactSecrets(message: string): string {
   return message
@@ -22,35 +28,31 @@ function redactSecrets(message: string): string {
     );
 }
 
-function pricingText(model: ModelCapability): string {
-  const pricing = model.pricing;
-  if (!pricing) {
-    return "未公开";
+function validateBaseUrlKey(value: string): TranslationKey | null {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return "settings.urlInvalid";
   }
-  const input = pricing.input;
-  const output = pricing.output;
-  if (input === undefined && output === undefined) {
-    return "目录未提供 input/output";
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return "settings.urlProtocol";
   }
-  const inputText =
-    input === undefined ? "未公开" : `${Number(input).toLocaleString("zh-CN")}`;
-  const outputText =
-    output === undefined ? "未公开" : `${Number(output).toLocaleString("zh-CN")}`;
-  return `输入 ${inputText} / 输出 ${outputText}`;
-}
-
-function capabilityBadges(model: ModelCapability): React.ReactNode {
-  return (
-    <span className="hive-settings-badges">
-      <Badge tone={model.tool_call ? "success" : "neutral"}>
-        {model.tool_call ? "Tools" : "无 Tools"}
-      </Badge>
-      <Badge tone={model.reasoning ? "info" : "neutral"}>
-        {model.reasoning ? "Reasoning" : "无 Reasoning"}
-      </Badge>
-      <Badge tone="neutral">{pricingText(model)}</Badge>
-    </span>
-  );
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!["127.0.0.1", "localhost", "::1"].includes(host)) {
+    return "settings.urlHost";
+  }
+  if (url.port === "" || !/^\d+$/.test(url.port)) {
+    return "settings.urlPortRequired";
+  }
+  const port = Number(url.port);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    return "settings.urlPortRange";
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    return "settings.urlNoAuthQuery";
+  }
+  return null;
 }
 
 function ModelRow({
@@ -64,7 +66,33 @@ function ModelRow({
   disabled: boolean;
   onSelect: () => void;
 }) {
+  const { lang, t } = useI18n();
   const inputId = `hive-settings-model-${CSS.escape(model.id)}`;
+
+  const formatCompact = (value: number | null | undefined): string => {
+    if (value === null || value === undefined || !Number.isFinite(value)) {
+      return t("settings.unpublished");
+    }
+    return new Intl.NumberFormat(lang, { notation: "compact" }).format(value);
+  };
+
+  const pricingText = (): string => {
+    const pricing = model.pricing;
+    if (!pricing) {
+      return t("settings.pricingUnpublished");
+    }
+    const input = pricing.input;
+    const output = pricing.output;
+    if (input === undefined && output === undefined) {
+      return t("settings.pricingMissing");
+    }
+    const inputText =
+      input === undefined ? t("settings.unpublished") : Number(input).toLocaleString(lang);
+    const outputText =
+      output === undefined ? t("settings.unpublished") : Number(output).toLocaleString(lang);
+    return t("settings.pricingFormat", { input: inputText, output: outputText });
+  };
+
   return (
     <li className={selected ? "hive-settings-model selected" : "hive-settings-model"}>
       <input
@@ -78,19 +106,29 @@ function ModelRow({
       />
       <label htmlFor={inputId}>
         <span className="hive-settings-model-name">
-          {model.display_name ?? model.id}
+          <span>{model.display_name ?? model.id}</span>
           <code>{model.id}</code>
         </span>
         <span className="hive-settings-model-meta">
-          <span>上下文 {formatTokenCount(model.context_length)}</span>
-          <span>输出 {formatTokenCount(model.max_output_tokens)}</span>
+          <span>{t("settings.contextLabel", { count: formatCompact(model.context_length) })}</span>
+          <span>{t("settings.outputLabel", { count: formatCompact(model.max_output_tokens) })}</span>
           <span>
             {model.reasoning_levels.length
               ? model.reasoning_levels.join(" / ")
-              : "未公开强度"}
+              : t("settings.levelsUnpublished")}
           </span>
         </span>
-        {capabilityBadges(model)}
+        <span className="hive-settings-badges">
+          <Badge tone={model.tool_call ? "success" : "neutral"}>
+            {model.tool_call ? t("settings.toolsSupported") : t("settings.toolsUnsupported")}
+          </Badge>
+          <Badge tone={model.reasoning ? "info" : "neutral"}>
+            {model.reasoning
+              ? t("settings.reasoningSupported")
+              : t("settings.reasoningUnsupported")}
+          </Badge>
+          <Badge tone="neutral">{pricingText()}</Badge>
+        </span>
       </label>
     </li>
   );
@@ -113,6 +151,7 @@ export function SettingsView({
   resetting = false,
   actions,
 }: SettingsViewProps) {
+  const { t } = useI18n();
   const initial = React.useRef(snapshot);
   const [baseUrl, setBaseUrl] = React.useState(snapshot?.values.baseUrl ?? "");
   const [defaultModel, setDefaultModel] = React.useState(
@@ -154,7 +193,8 @@ export function SettingsView({
   const selectedModel = findModel(models, defaultModel);
   const effortOptions = selectedModel?.reasoning_levels ?? [];
   const effortValid = !selectedModel || !defaultEffort || effortOptions.includes(defaultEffort);
-  const baseUrlError = status === "loading" ? null : validateBaseUrl(baseUrl);
+  const baseUrlErrorKey = status === "loading" ? null : validateBaseUrlKey(baseUrl);
+  const baseUrlError = baseUrlErrorKey ? t(baseUrlErrorKey) : null;
   const modelMissing = models.length > 0 && !selectedModel;
   const tokenConfigured = snapshot?.tokenConfigured ?? false;
   const groups = React.useMemo(() => groupModels(models), [models]);
@@ -166,14 +206,14 @@ export function SettingsView({
     setSavedMessage(null);
     try {
       await task();
-    } catch (error) {
-      setSaveError(redactSecrets(describeActionError(error)));
+    } catch (caught) {
+      setSaveError(redactSecrets(describeActionError(caught)));
     }
   };
 
   const save = () => {
     if (!formValid) {
-      setSaveError("请先修正表单错误，再保存设置。");
+      setSaveError(t("settings.fixErrorsBeforeSave"));
       return;
     }
     const request: SettingsSaveRequest = {
@@ -185,222 +225,246 @@ export function SettingsView({
     };
     void runAction(async () => {
       await actions?.save?.(request);
-      setSavedMessage("设置已保存。");
+      setSavedMessage(t("settings.savedMessage"));
     });
   };
 
   const reset = () => {
     void runAction(async () => {
       await actions?.reset?.();
-      setSavedMessage("设置已重置为最近保存值。");
+      setSavedMessage(t("settings.resetMessage"));
     });
   };
 
   if (status === "loading") {
     return (
-      <Panel title="模型与设置" description="正在加载运行时模型目录。">
-        <EmptyState title="目录加载中" description="加载完成后会自动展示可路由模型。" />
-      </Panel>
+      <WorkspaceLayout mode="settings" title={t("settings.title")} description={t("settings.loadingDesc")}>
+        <EmptyState title={t("settings.loadingTitle")} description={t("settings.loadingBody")} />
+      </WorkspaceLayout>
     );
   }
 
   if (status === "error") {
     return (
-      <Panel title="模型与设置" description="模型目录不可用，设置无法保存。">
+      <WorkspaceLayout mode="settings" title={t("settings.title")} description={t("settings.errorDesc")}>
         <EmptyState
-          title="目录加载失败"
-          description={error ?? "未知错误。请检查本地 Hive 服务后重试。"}
+          title={t("settings.errorTitle")}
+          description={error ?? t("settings.errorFallback")}
         />
-      </Panel>
+      </WorkspaceLayout>
     );
   }
 
   if (status === "empty") {
     return (
-      <Panel title="模型与设置" description="运行时目录为空或尚未返回模型。">
-        <EmptyState
-          title="暂无可用模型"
-          description="请等待目录同步，或检查网关配置后重新加载。"
-        />
-      </Panel>
+      <WorkspaceLayout mode="settings" title={t("settings.title")} description={t("settings.emptyDesc")}>
+        <EmptyState title={t("settings.emptyTitle")} description={t("settings.emptyBody")} />
+      </WorkspaceLayout>
     );
   }
 
   return (
-    <div className="hive-settings">
-      <Panel
-        title="模型与设置"
-        description="目录来自 GET /api/models；示例不是权威，运行时返回才是当前模型列表。"
-        actions={
+    <WorkspaceLayout
+      mode="settings"
+      title={t("settings.title")}
+      description={t("settings.desc")}
+      toolbar={
+        <Toolbar label={t("settings.actionsAria")}>
           <Badge tone={models.length ? "success" : "warning"}>
-            {models.length} 个模型
+            {t("settings.modelCount", { count: models.length })}
           </Badge>
-        }
-      >
-        <section className="hive-settings-grid" aria-label="运行信息">
-          <div>
-            <span>数据目录</span>
-            <code>{dataDirectory || "由宿主进程提供"}</code>
-          </div>
-          <div>
-            <span>服务端口</span>
-            <code>{port || "由宿主进程提供"}</code>
-          </div>
-          <div>
-            <span>Token 状态</span>
-            <Badge tone={tokenConfigured ? "success" : "warning"}>
-              {tokenConfigured ? "已配置" : "未配置"}
-            </Badge>
-          </div>
-        </section>
+          <Button
+            variant="secondary"
+            onClick={reset}
+            disabled={!actions?.reset || busy}
+            loading={resetting}
+          >
+            {t("settings.reset")}
+          </Button>
+          <Button
+            variant="primary"
+            onClick={save}
+            disabled={!actions?.save || !formValid}
+            loading={saving}
+          >
+            {t("settings.save")}
+          </Button>
+        </Toolbar>
+      }
+    >
+      <div className="hive-settings hive-settings-columns">
+        <div className="hive-settings-catalog">
+          <Panel title={t("settings.runtimeAria")}>
+            <section className="hive-settings-grid" aria-label={t("settings.runtimeAria")}>
+              <div>
+                <span>{t("settings.dataDirLabel")}</span>
+                <code>{dataDirectory || t("settings.hostProvided")}</code>
+              </div>
+              <div>
+                <span>{t("settings.portLabel")}</span>
+                <code>{port || t("settings.hostProvided")}</code>
+              </div>
+              <div>
+                <span>{t("settings.tokenStatusLabel")}</span>
+                <Badge tone={tokenConfigured ? "success" : "warning"}>
+                  {tokenConfigured ? t("sidecar.tokenConfigured") : t("sidecar.tokenUnconfigured")}
+                </Badge>
+              </div>
+            </section>
+          </Panel>
 
-        {groups.map((group) => (
-          <section key={group.id} className="hive-settings-group">
-            <header>
-              <h4>{group.label}</h4>
-              <p>{group.description}</p>
-            </header>
-            {group.models.length ? (
-              <ul>
-                {group.models.map((model) => (
-                  <ModelRow
-                    key={model.id}
-                    model={model}
-                    selected={defaultModel === model.id}
-                    disabled={busy}
-                    onSelect={() => {
-                      setDefaultModel(model.id);
-                      setDefaultEffort(model.reasoning_levels[0] ?? "");
-                    }}
-                  />
+          <Panel title={t("settings.title")} description={t("settings.desc")}>
+            {groups.map((group) => {
+              const meta = GROUP_I18N[group.id];
+              return (
+                <section key={group.id} className="hive-settings-group">
+                  <header>
+                    <h4>{meta ? t(meta.label) : group.label}</h4>
+                    <p>{meta ? t(meta.desc) : t("settings.groupFallbackDesc")}</p>
+                  </header>
+                  {group.models.length ? (
+                    <ul>
+                      {group.models.map((model) => (
+                        <ModelRow
+                          key={model.id}
+                          model={model}
+                          selected={defaultModel === model.id}
+                          disabled={busy}
+                          onSelect={() => {
+                            setDefaultModel(model.id);
+                            setDefaultEffort(model.reasoning_levels[0] ?? "");
+                          }}
+                        />
+                      ))}
+                    </ul>
+                  ) : (
+                    <EmptyState
+                      title={t("settings.groupEmptyTitle")}
+                      description={t("settings.groupEmptyDesc")}
+                    />
+                  )}
+                </section>
+              );
+            })}
+          </Panel>
+        </div>
+
+        <aside className="hive-settings-form-col">
+          <Panel
+            title={t("settings.formTitle")}
+            description={t("settings.formDesc")}
+            actions={
+              <Toolbar label={t("settings.actionsAria")}>
+                <Button
+                  variant="secondary"
+                  onClick={reset}
+                  disabled={!actions?.reset || busy}
+                  loading={resetting}
+                >
+                  {t("settings.reset")}
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={save}
+                  disabled={!actions?.save || !formValid}
+                  loading={saving}
+                >
+                  {t("settings.save")}
+                </Button>
+              </Toolbar>
+            }
+          >
+            <div className="hive-settings-field">
+              <label htmlFor="hive-settings-base-url">{t("settings.baseUrlLabel")}</label>
+              <input
+                id="hive-settings-base-url"
+                value={baseUrl}
+                onChange={(event) => setBaseUrl(event.target.value)}
+                disabled={busy}
+                placeholder="http://127.0.0.1:8765"
+                aria-invalid={baseUrlError ? true : undefined}
+                aria-describedby={baseUrlError ? "hive-settings-base-url-error" : undefined}
+                autoComplete="url"
+                spellCheck={false}
+              />
+              {baseUrlError ? (
+                <p id="hive-settings-base-url-error" className="hive-settings-field-error">
+                  {baseUrlError}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="hive-settings-field">
+              <label>{t("settings.tokenLabel")}</label>
+              <p className="hive-settings-token-note">{t("settings.tokenReadonlyNote")}</p>
+            </div>
+
+            <div className="hive-settings-field">
+              <label htmlFor="hive-settings-model">{t("settings.defaultModelLabel")}</label>
+              <select
+                id="hive-settings-model"
+                value={defaultModel}
+                onChange={(event) => {
+                  setDefaultModel(event.target.value);
+                  const nextModel = findModel(models, event.target.value);
+                  setDefaultEffort(nextModel?.reasoning_levels[0] ?? "");
+                }}
+                disabled={busy}
+                aria-invalid={modelMissing ? true : undefined}
+              >
+                {models.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.display_name ?? model.id} ({model.id})
+                  </option>
                 ))}
-              </ul>
-            ) : (
-              <EmptyState title="本组暂无模型" description="运行时目录未返回该组成员。" />
-            )}
-          </section>
-        ))}
-      </Panel>
+              </select>
+              {modelMissing ? (
+                <p className="hive-settings-field-error">{t("settings.modelMissingError")}</p>
+              ) : null}
+            </div>
 
-      <Panel
-        title="默认调用设置"
-        description="默认模型优先使用 auto 路由组；强度只允许该模型公告的 reasoning_levels。"
-        actions={
-          <Toolbar label="设置操作">
-            <Button
-              variant="secondary"
-              onClick={reset}
-              disabled={!actions?.reset || busy}
-              loading={resetting}
-            >
-              重置
-            </Button>
-            <Button
-              variant="primary"
-              onClick={save}
-              disabled={!actions?.save || !formValid}
-              loading={saving}
-            >
-              保存
-            </Button>
-          </Toolbar>
-        }
-      >
-        <div className="hive-settings-field">
-          <label htmlFor="hive-settings-base-url">Base URL *</label>
-          <input
-            id="hive-settings-base-url"
-            value={baseUrl}
-            onChange={(event) => setBaseUrl(event.target.value)}
-            disabled={busy}
-            placeholder="http://127.0.0.1:8765"
-            aria-invalid={baseUrlError ? true : undefined}
-            aria-describedby={baseUrlError ? "hive-settings-base-url-error" : undefined}
-            autoComplete="url"
-            spellCheck={false}
-          />
-          {baseUrlError ? (
-            <p id="hive-settings-base-url-error" className="hive-settings-field-error">
-              {baseUrlError}
-            </p>
-          ) : null}
-        </div>
+            <div className="hive-settings-field">
+              <label htmlFor="hive-settings-effort">{t("settings.defaultEffortLabel")}</label>
+              <select
+                id="hive-settings-effort"
+                value={defaultEffort}
+                onChange={(event) => setDefaultEffort(event.target.value)}
+                disabled={busy || effortOptions.length === 0}
+              >
+                {!effortValid ? (
+                  <option value={defaultEffort}>
+                    {t("settings.effortUnsupportedOption", { level: defaultEffort })}
+                  </option>
+                ) : null}
+                {effortOptions.length ? (
+                  effortOptions.map((level) => (
+                    <option key={level} value={level}>
+                      {level}
+                    </option>
+                  ))
+                ) : (
+                  <option value="">{t("settings.effortEmptyOption")}</option>
+                )}
+              </select>
+              {effortOptions.length ? (
+                <p className="hive-settings-hint">{t("settings.effortHint")}</p>
+              ) : (
+                <p className="hive-settings-hint">{t("settings.effortEmptyHint")}</p>
+              )}
+              {!effortValid ? (
+                <p className="hive-settings-field-error">{t("settings.effortInvalidError")}</p>
+              ) : null}
+            </div>
 
-        <div className="hive-settings-field">
-          <label>API Token</label>
-          <p className="hive-settings-token-note">
-            token 由桌面宿主 / sidecar 注入，仅保存在进程内存；不在本页保存或修改。
-          </p>
-        </div>
-
-        <div className="hive-settings-field">
-          <label htmlFor="hive-settings-model">默认模型 *</label>
-          <select
-            id="hive-settings-model"
-            value={defaultModel}
-            onChange={(event) => {
-              setDefaultModel(event.target.value);
-              const nextModel = findModel(models, event.target.value);
-              setDefaultEffort(nextModel?.reasoning_levels[0] ?? "");
-            }}
-            disabled={busy}
-            aria-invalid={modelMissing ? true : undefined}
-          >
-            {models.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.display_name ?? model.id}（{model.id}）
-              </option>
-            ))}
-          </select>
-          {modelMissing ? (
-            <p className="hive-settings-field-error">
-              默认模型不在当前目录中；请重新选择。
-            </p>
-          ) : null}
-        </div>
-
-        <div className="hive-settings-field">
-          <label htmlFor="hive-settings-effort">默认 Reasoning Effort</label>
-          <select
-            id="hive-settings-effort"
-            value={defaultEffort}
-            onChange={(event) => setDefaultEffort(event.target.value)}
-            disabled={busy || effortOptions.length === 0}
-          >
-            {!effortValid ? (
-              <option value={defaultEffort}>{defaultEffort}（不支持）</option>
+            {saveError ? <ErrorBanner>{saveError}</ErrorBanner> : null}
+            {savedMessage && !saveError ? (
+              <p className="hive-settings-saved" role="status">
+                {savedMessage}
+              </p>
             ) : null}
-            {effortOptions.length ? (
-              effortOptions.map((level) => (
-                <option key={level} value={level}>
-                  {level}
-                </option>
-              ))
-            ) : (
-              <option value="">模型未公开强度</option>
-            )}
-          </select>
-          {effortOptions.length ? (
-            <p className="hive-settings-hint">
-              可选值仅来自该模型的 reasoning_levels；空值表示使用网关默认策略。
-            </p>
-          ) : (
-            <p className="hive-settings-hint">该模型未公告 reasoning_levels，不显示强度选择。</p>
-          )}
-          {!effortValid ? (
-            <p className="hive-settings-field-error">
-              当前强度不被该模型支持；请从列表中选择或切换模型。
-            </p>
-          ) : null}
-        </div>
-
-        {saveError ? <ErrorBanner>{saveError}</ErrorBanner> : null}
-        {savedMessage && !saveError ? (
-          <p className="hive-settings-saved" role="status">
-            {savedMessage}
-          </p>
-        ) : null}
-      </Panel>
-    </div>
+          </Panel>
+        </aside>
+      </div>
+    </WorkspaceLayout>
   );
 }

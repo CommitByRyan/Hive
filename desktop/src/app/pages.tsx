@@ -14,8 +14,15 @@ import {
   type WorktreeStatus,
 } from "../data";
 import { Button, EmptyState, Panel } from "../design";
+import { useI18n } from "../i18n";
 import { PlanView, type PlanControl, type PlanStepMeta } from "../views/plan";
-import { ReviewView, type ReviewAction, type ReviewController, type ReviewSnapshot, type ReviewStatus } from "../views/review";
+import {
+  ReviewView,
+  type ReviewAction,
+  type ReviewController,
+  type ReviewSnapshot,
+  type ReviewStatus,
+} from "../views/review";
 import { SettingsView } from "../views/settings/SettingsView";
 import type {
   SettingsActions,
@@ -39,6 +46,7 @@ export const ThreadPage = React.memo(function ThreadPage({
   onPostMessage: (content: string) => void;
   posting: boolean;
 }) {
+  const { t } = useI18n();
   const mission = snapshot.mission;
   return (
     <div className="hive-thread-page">
@@ -58,8 +66,12 @@ export const ThreadPage = React.memo(function ThreadPage({
       {mission ? (
         <MessageComposer onSubmit={onPostMessage} pending={posting} error={actionError} />
       ) : (
-        <Panel title="追加消息" description="选择或新建 Mission 后可追加消息。">
-          <p className="hive-app-muted">当前没有选中的 Mission。</p>
+        <Panel
+          className="hive-composer-dock"
+          title={t("thread.composerTitle")}
+          description={t("thread.composerDescNoMission")}
+        >
+          <p className="hive-app-muted">{t("thread.composerNoMission")}</p>
         </Panel>
       )}
     </div>
@@ -75,6 +87,7 @@ const MessageComposer = React.memo(function MessageComposer({
   pending: boolean;
   error: string | null;
 }) {
+  const { t } = useI18n();
   const [content, setContent] = React.useState("");
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -87,20 +100,21 @@ const MessageComposer = React.memo(function MessageComposer({
   };
   return (
     <Panel
-      title="追加消息"
-      description="写入真实 Hive Mission；终态 Mission 会返回 409 mission_not_accepting_messages。"
+      className="hive-composer-dock"
+      title={t("thread.composerTitle")}
+      description={t("thread.composerDesc")}
     >
       <form className="hive-composer" onSubmit={submit}>
         <textarea
           value={content}
           onChange={(event) => setContent(event.target.value)}
           rows={3}
-          placeholder="输入要追加给 Mission 的要求（≤16 KiB）…"
+          placeholder={t("thread.composerPlaceholder")}
           disabled={pending}
         />
         <div className="hive-composer-actions">
           <Button type="submit" variant="primary" loading={pending} disabled={!content.trim()}>
-            发送
+            {t("thread.composerSend")}
           </Button>
         </div>
       </form>
@@ -175,6 +189,7 @@ export const PlanPage = React.memo(function PlanPage({
 });
 
 export function ReviewPage({ client }: { client: HiveApiClient | null }) {
+  const { t } = useI18n();
   const [status, setStatus] = React.useState<ReviewStatus>("idle");
   const [error, setError] = React.useState<StoreError | null>(null);
   const [worktrees, setWorktrees] = React.useState<Worktree[]>([]);
@@ -316,10 +331,10 @@ export function ReviewPage({ client }: { client: HiveApiClient | null }) {
 
   if (!client) {
     return (
-      <Panel title="Review" description="等待 sidecar 连接">
+      <Panel title={t("review.title")} description={t("review.notConnectedDesc")}>
         <EmptyState
-          title="未连接 Hive"
-          description="sidecar 启动并拿到 token 后，这里展示真实 worktree、diff 与合并审批。"
+          title={t("common.notConnectedTitle")}
+          description={t("review.notConnectedBody")}
         />
       </Panel>
     );
@@ -372,12 +387,13 @@ export function SettingsPage({
   saving: boolean;
   resetting: boolean;
 }) {
+  const { t } = useI18n();
   if (!client) {
     return (
-      <Panel title="模型与设置" description="等待 sidecar 连接">
+      <Panel title={t("settings.title")} description={t("settings.notConnectedDesc")}>
         <EmptyState
-          title="未连接 Hive"
-          description="sidecar 启动并拿到 token 后，这里加载 GET /api/models 的真实目录。"
+          title={t("common.notConnectedTitle")}
+          description={t("settings.notConnectedBody")}
         />
       </Panel>
     );
